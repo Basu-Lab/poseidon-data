@@ -1,3 +1,11 @@
+# MacOS files
+**.DS_Store
+
+# Offline data retrieved from Datastream (most of them are too large for GitHub)
+data/step_1_offline_data/[0-9]*
+data/step_2_filtered_data/[0-9]*
+
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
