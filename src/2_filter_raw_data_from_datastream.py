@@ -1,0 +1,595 @@
+#! /usr/bin/env python
+# -*- coding: utf-8 -*-
+#
+#
+# Copyright 2016-2025 Juliane Mai - juliane.mai(at)uwaterloo.ca
+#
+# License
+# This file is part of Juliane Mai's personal code library.
+#
+# Juliane Mai's datastream code library is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Lesser General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# Juliane Mai's datastream code library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Lesser General Public License for more details.
+
+# You should have received a copy of the GNU Lesser General Public License
+# along with Juliane Mai's datastream code library.  If not, see <http://www.gnu.org/licenses/>.
+
+# original script was provided by Meghan McLeod (DataStream; Jan 18, 2024)
+#
+# pyenv activate env-3.10.13
+# python 2_filter_raw_data_from_datastream.py
+
+
+
+
+import os
+import sys
+import datetime
+
+
+source          = 'offline'  # data have been downloaded with script "1_download_raw_data_from_dataset.py"
+version_offline = '20240117' # when were data downloaded? name of folder in "offline_data"; 
+
+# name of subfolder for filtered data
+subfoldername = '{:04d}{:02d}{:02d}'.format(datetime.datetime.today().year,datetime.datetime.today().month,datetime.datetime.today().day)
+subfolderpath = os.path.join('..','data','step_2_filtered_data',subfoldername)
+
+if not(os.path.exists(subfolderpath)):
+    os.mkdir(subfolderpath)
+
+
+
+# -----------------------
+# add subolder scripts/lib to search path
+# -----------------------
+dir_path = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(dir_path+'/lib')
+
+import argparse
+import requests
+import json
+import numpy as np
+from pathlib import Path
+import csv
+
+silent = True
+
+
+def data_unit_conversion(data):
+
+    ndata = len(data)
+    for idata in range(ndata):
+
+        data[idata]['ResultValue'] = float(data[idata]['ResultValue'])
+
+        # ---------------------------
+        # UNIT
+        # ---------------------------
+        if data[idata]['ResultUnit'] != "mg/L":
+            if (data[idata]['ResultUnit'] == "ug/L"):
+                data[idata]['ResultValue'] /= 1000.
+                data[idata]['ResultUnit'] = "mg/L"
+            elif (data[idata]['ResultUnit'] == "ug/m3"):
+                data[idata]['ResultValue'] /= 1000000.
+                data[idata]['ResultUnit'] = "mg/L"
+            elif (data[idata]['ResultUnit'] == "ppm"):
+                data[idata]['ResultValue'] *= 1.
+                data[idata]['ResultUnit'] = "mg/L"
+            elif (data[idata]['ResultUnit'] == "ppb"):
+                data[idata]['ResultValue'] /= 1000.
+                data[idata]['ResultUnit'] = "mg/L"
+            elif (data[idata]['ResultUnit'] == "umol/L"):
+                if (variable == "Orthophosphate") or (variable == "Soluble Reactive Phosphorus (SRP)"):
+                    data[idata]['ResultValue'] *= (94.971 / 1000.)    # 94.971 g/mol. (only Orthophosphate and SRP ??)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Total Phosphorus, mixed forms"):
+                    data[idata]['ResultValue'] *= (123.88 / 1000.)    # 123.88 g/mol. (Phosphorus)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Total Nitrogen, mixed forms"):
+                    data[idata]['ResultValue'] *= (28.02 / 1000.)     # 28.02 g/mol. (Nitrogen??)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Nitrite"):
+                    data[idata]['ResultValue'] *= (46.005 / 1000.)    # 46.005 g/mol. (Nitrite??)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Nitrate"):
+                    data[idata]['ResultValue'] *= (62.004 / 1000.)    # 62.004 g/mol (Nitrate??)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Inorganic nitrogen (nitrate and nitrite)"):
+                    # >>>>>>>>>>> DISCARD ???
+                    data[idata]['ResultValue'] *= ( 0.5*(46.005+62.004) / 1000.)     # (46.005 g/mol + 62.004 g/mol)/2. (Nitrite + Nitrate)/2.
+                    data[idata]['ResultUnit'] = "mg/L"
+                    discard = True
+                else:
+                    raise ValueError("Unit {} observed for variable {}. Conversion not implemented.".format(data[idata]['ResultUnit'], variable))
+            elif (data[idata]['ResultUnit'] == "mmol/L"):
+                discard = True
+                if (variable == "Orthophosphate") or (variable == "Soluble Reactive Phosphorus (SRP)"):
+                    data[idata]['ResultValue'] *= (94.971 / 1.)     # 94.971 g/mol. (only Orthophosphate and SRP ??)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Total Phosphorus, mixed forms"):
+                    data[idata]['ResultValue'] *= (123.88 / 1.)     # 123.88 g/mol. (Phosphorus??)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Total Nitrogen, mixed forms"):
+                    data[idata]['ResultValue'] *= (28.02 / 1.)      # 28.02 g/mol. (Nitrogen??)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Nitrite"):
+                    data[idata]['ResultValue'] *= (46.005 / 1.)     # 46.005 g/mol (Nitrite??)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Nitrate"):
+                    data[idata]['ResultValue'] *= (62.004 / 1.)     # 62.004 g/mol (Nitrate??)
+                    data[idata]['ResultUnit'] = "mg/L"
+                elif (variable == "Inorganic nitrogen (nitrate and nitrite)"):
+                    # >>>>>>>>>>> DISCARD ???
+                    data[idata]['ResultValue'] *= ( 0.5*(46.005+62.004) / 1.)     # (46.005 g/mol + 62.004 g/mol)/2. (Nitrite + Nitrate)/2.
+                    data[idata]['ResultUnit'] = "mg/L"
+                else:
+                    raise ValueError("Unit {} observed for variable {}. Conversion not implemented.".format(data[idata]['ResultUnit'], variable))
+            else:
+                raise ValueError("Unknown unit found: {}".format(data[idata]['ResultUnit']))
+
+    return data
+
+def data_unify_speciation(data):
+
+    ndata = len(data)
+    for idata in range(ndata):
+
+        # ---------------------------
+        # MethodSpeciation
+        # ---------------------------
+        if data[idata]['MethodSpeciation'] == "as N":
+            data[idata]['ResultValue'] *= 1.0
+            data[idata]['MethodSpeciation'] = "as N"
+        elif data[idata]['MethodSpeciation'] == "as NO2":
+            data[idata]['ResultValue']      *= 0.304
+            data[idata]['MethodSpeciation'] = "as N"
+        elif data[idata]['MethodSpeciation'] == "as NO3":
+            data[idata]['ResultValue']      *= 0.225
+            data[idata]['MethodSpeciation'] = "as N"
+        elif data[idata]['MethodSpeciation'] == "as P":
+            data[idata]['ResultValue']      *= 1.0
+            data[idata]['MethodSpeciation'] = "as P"
+        elif data[idata]['MethodSpeciation'] == "as PO4":
+            data[idata]['ResultValue']      *= 0.326
+            data[idata]['MethodSpeciation'] = "as P"
+        else:
+            raise ValueError("MethodSpeciation is something that is not implemented: '{}'".format(data[idata]['MethodSpeciation']))
+
+    return data
+
+# see all variables in tab "CharacteristicName LOOKUP" in Excel file "DataStream Upload Template 2.8.xlsb"
+# https://datastreamorg.sharepoint.com/:x:/s/Datastream/EaqcNGHom7BFlRi6bRY4VDoBy6ECq6v3bbUyeb0B3S3HGg?e=75aBTl
+variables = [ #
+              #
+              #                                           # MethodSpeciation
+              ## "Organic phosphorus",                       # as P                         # has no datapoints for filtered/unfiltered
+              #"Soluble Reactive Phosphorus (SRP)",        # as P or PO4 * 0.326 = as P
+              #"Orthophosphate",                           # as P or PO4 * 0.326 = as P
+              #"Total Phosphorus, mixed forms",            # as P or PO4 * 0.326 = as P
+              #
+              "Inorganic nitrogen (ammonia, nitrate and nitrite)",   # as N
+              "Organic Nitrogen",                                    # as N
+              "Total Nitrogen, mixed forms",                         # as N
+              "Nitrite",                                             # as N or NO2 * 0.304 = as N
+              "Inorganic nitrogen (nitrate and nitrite)",            # as N
+              "Nitrate",                                             # as N or NO3 * 0.225 = as N
+              ]
+
+
+# see here:
+# https://datastream.org/en-ca/documentation/nutrient-data-guidance
+ResultSampleFraction_types = [ #
+                               "filtered",
+                               "filtered, lab",
+                               "filtered, field",
+                               "unfiltered",
+                               #"non-filterable (particle)",
+                               #"dissolved",
+                               #"unspecified",
+                               #"total",
+                               #"suspended"
+                            ]
+
+ResultUnit_types       = ["mg/L", "ug/L", "ug/m3", "ppm", "ppb"] # discard: None, 'None', "L", "mg/g", "mg/kg", "ug/g", "%", "umol/L", "mmol/L"
+ResultStatusID_notypes = ['preliminary', 'rejected']             # accept: None, 'accepted', 'final', 'validated'
+ResultValueType_types  = ['actual']                              # discard: 'blank corrected', 'calculated', 'control adjusted', 'estimated'
+MethodSpeciation_types = ['as N', 'as NO2', 'as NO3', 'as P', 'as PO4']
+
+# all
+MonitoringLocationType_types_all = [ 'Lake/Pond', 'Atmosphere', 'Canal Drainage',
+                                     'Canal Irrigation', 'Canal Transport', 'Estuary',
+                                     'Great Lake', 'Lake/Pond', 'Ocean', 'Pond-Stormwater',
+                                     'Reservoir', 'River/Stream', 'Storm Sewer', 'Spring',
+                                     'Unspecified', 'Wetland']
+# keep but not use
+# MonitoringLocationType_types = [    'Pond-Stormwater',
+#                                     'Reservoir',
+#                                     'Wetland']
+# use for LSTM
+MonitoringLocationType_types = ['River/Stream']
+MonitoringLocationType_count = [ 0 for ii in range(len(MonitoringLocationType_types_all)) ]
+
+# date range
+daterange_start = '1980-01-01'
+daterange_end   = '2018-12-31'
+
+DOI = []
+
+for variable in variables:
+
+    print("")
+    print("Working on variable: {}".format(variable))
+
+    if source == 'offline':
+
+        # read csv file to a list of dictionaries
+        filename = os.path.join('..','data','step_1_offline_data',version_offline,'Locations_for_variable_'+variable.replace(' ','_')+'.csv')
+
+        if Path(filename).exists():
+            with open(filename, 'r') as ff:
+                csv_reader = csv.DictReader(ff)
+                data = [row for row in csv_reader]
+
+            data_loc = { 'value': data }
+        else:
+            data_loc = { 'value': [] }
+
+    else:
+        raise ValueError('Source type not implemented. Needs to be one of ["offline"]')
+            
+    # number of stations
+    nstations = len(data_loc['value'])
+    print("Number of stations downloaded from DataStream: {}".format(nstations))
+
+    if nstations == 0:
+        print('No data found on DataStream')
+        continue
+        raise ValueError('No data found on DataStream')
+
+    IDs = [ idata_loc['Id'] for idata_loc in data_loc['value'] ]
+
+    for idata_loc in data_loc['value']:
+        if not(idata_loc['MonitoringLocationType'] in MonitoringLocationType_types_all):
+            raise ValueError("MonitoringLocationType is {} not found in MonitoringLocationType_types!".format(idata_loc['MonitoringLocationType']))
+        else:
+            idx = MonitoringLocationType_types_all.index(idata_loc['MonitoringLocationType'])
+            MonitoringLocationType_count[idx] += 1
+    print("MonitoringLocationType_count:")
+    for ii in range(len(MonitoringLocationType_count)):
+        if (MonitoringLocationType_count[ii] > 0):
+            print("   {}: {}".format(MonitoringLocationType_types_all[ii],MonitoringLocationType_count[ii]))
+
+    # continue
+
+    # -------------------------------
+    # get observations
+    # -------------------------------
+
+    filename = os.path.join('..','data','step_2_filtered_data',subfoldername,variable.replace(',','').replace(' ','_')+"_tmp.json")
+    if not(os.path.exists(filename)):
+
+        if source == 'offline':
+
+            # read csv file to a list of dictionaries
+            filename_in = os.path.join('..','data','step_1_offline_data',version_offline,'Observations_for_variable_'+variable.replace(' ','_')+'.csv')
+
+            if Path(filename_in).exists():
+                with open(filename_in, 'r') as ff:
+                    csv_reader = csv.DictReader(ff)
+                    data = [row for row in csv_reader]
+
+                data_rec = { 'value': data }
+            else:
+                data_rec = { 'value': [] }
+
+        else:
+            raise ValueError('Source type not implemented. Needs to be one of ["download", "offline"]')
+
+        ndata = len(data_rec['value'])
+        only_data_with_obs = data_rec['value']
+
+        with open(filename, 'w', encoding='utf-8') as ff:
+            json.dump(only_data_with_obs, ff, ensure_ascii=False, indent=4)
+        print("Wrote data to: {}".format(filename))
+
+    else:
+
+        print("Read data from: {}".format(filename))
+        with open(filename, 'r', encoding='utf-8') as ff:
+            only_data_with_obs = json.load(ff)
+
+
+    filename = os.path.join('..','data','step_2_filtered_data',subfoldername,variable.replace(',','').replace(' ','_')+"_obs.json")
+    if not(os.path.exists(filename)):
+        count_obs = 0
+        count_stations_w_obs = 0
+        count_filter_type = np.array([ 0 for jj in range(len(ResultSampleFraction_types)) ])
+
+        data_to_save = {'value': []}
+        nfilters = 12
+        nfilter_vals = [ 0  for ii in range(nfilters) ]
+        for iistation,istation in enumerate(data_loc['value']):
+
+            if (iistation % 100 == 0):
+                print("    Working on station {:5d} of {:5d} ...  stations w/ obs = {:5d}   nobs = {}     type = {}".format(iistation,nstations,count_stations_w_obs,nfilter_vals,count_filter_type))  # count_obs
+
+            if not(silent):
+                print('-------------------')
+                print(istation)
+                print('-------------------')
+
+            station_id = istation['Id']
+
+            # filter 0: data of this station
+            only_data_with_obs_istation0 = [ ii for ii in only_data_with_obs if ( (ii['LocationId'] == station_id) ) ]
+            ifilter = 0
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation0)
+            #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
+
+            # filter 1: filter entries needed that are none
+            only_data_with_obs_istation1 = [ ii for ii in only_data_with_obs_istation0 if ( not(ii['ResultValue']            is None)  and
+                                                                                            not(ii['ResultValue']           == 'None') and
+                                                                                            not(ii['ResultUnit']             is None)  and
+                                                                                            not(ii['ResultUnit']            == 'None') and
+                                                                                            not(ii['ResultSampleFraction']   is None)  and  # there are lots with None
+                                                                                            not(ii['ResultValueType']        is None)  and
+                                                                                            not(ii['MethodSpeciation']       is None)
+                                                                                ) ]
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation1)
+            #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
+
+            # filter 2: make sure ResultDetectionCondition is set to None
+            if source == 'offline':
+                only_data_with_obs_istation2 = [ ii for ii in only_data_with_obs_istation1 if ( (ii['ResultDetectionCondition']  is None) or (ii['ResultDetectionCondition']  == '') ) ]
+            else:
+                only_data_with_obs_istation2 = [ ii for ii in only_data_with_obs_istation1 if ( (ii['ResultDetectionCondition']  is None) ) ]
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation2)
+            #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
+
+            # filter 3: make sure ResultStatusID is set to be Accepted, Final, Validated, or None
+            only_data_with_obs_istation3 = [ ii for ii in only_data_with_obs_istation2 if ( not(ii['ResultStatusID'] in ResultStatusID_notypes) ) ]
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation3)
+            #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
+
+            # filter 4: make sure units will be convertible
+            only_data_with_obs_istation4 = [ ii for ii in only_data_with_obs_istation3 if ( (ii['ResultUnit'] in ResultUnit_types) ) ]
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation4)
+
+            only_data_with_obs_istation4_tmp = data_unit_conversion(only_data_with_obs_istation4)
+            only_data_with_obs_istation4 = only_data_with_obs_istation4_tmp
+
+            # filter 5: make sure ResultSampleFraction is one of the specified ones (e.g., 'filtered', 'unfiltered')
+            only_data_with_obs_istation5 = [ ii for ii in only_data_with_obs_istation4 if (  (ii['ResultSampleFraction'].lower() in ResultSampleFraction_types) ) ]
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation5)
+
+            # filter 6: make sure ResultValueType is one of the specified ones (i.e., 'actual')
+            only_data_with_obs_istation6 = [ ii for ii in only_data_with_obs_istation5 if ( (ii['ResultValueType'].lower() in ResultValueType_types) ) ]
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation6)
+
+            # filter 7: make sure MethodSpeciation is one of the specified ones (i.e., 'as N', 'as P', 'as NO2')
+            only_data_with_obs_istation7 = [ ii for ii in only_data_with_obs_istation6 if ( (ii['MethodSpeciation'] in MethodSpeciation_types) ) ]
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation7)
+
+            only_data_with_obs_istation7_tmp = data_unify_speciation(only_data_with_obs_istation7)
+            only_data_with_obs_istation7 = only_data_with_obs_istation7_tmp
+
+            # filter 8: make sure ResultValue is > 0.0
+            if source == 'offline':
+                only_data_with_obs_istation8 = [ ii for ii in only_data_with_obs_istation7 if ( (float(ii['ResultValue']) > 0.0) ) ]
+            else:
+                only_data_with_obs_istation8 = [ ii for ii in only_data_with_obs_istation7 if ( (ii['ResultValue'] > 0.0) ) ]
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation8)
+
+            # if len(only_data_with_obs_istation8) > 1:
+            #     stop
+
+            # filter 9: make sure MonitoringLocationType is one of the specified ones (i.e., 'River/Stream')
+            station_info = [ [ ii for ii in data_loc['value'] if ii['Id'] == jj['LocationId'] ] for jj in only_data_with_obs_istation8 ]
+            idx = [ ss[0]['MonitoringLocationType'] in MonitoringLocationType_types for ss in station_info ]
+            only_data_with_obs_istation9 = list(np.array(only_data_with_obs_istation8)[idx])
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation9)
+
+            # filter 10: make sure data points are all in date-range; if none, remove station
+            only_data_with_obs_istation10 = [ ii for ii in only_data_with_obs_istation9
+                                              if ( (ii['ActivityStartDate'] >= daterange_start) and (ii['ActivityStartDate'] <= daterange_end) ) ]
+            ifilter += 1
+            nfilter_vals[ifilter] += len(only_data_with_obs_istation10)
+
+            # # filter 11: make sure ResultValue is < mean + 6*std-dev (mean, std-dev derived for all datapoints)
+            # # --> applied only at the end because mean/stddev calculation needs all data
+
+            only_data_with_obs_istation11 = only_data_with_obs_istation10
+            #ifilter += 1
+            #nfilter_vals[ifilter] += len(only_data_with_obs_istation10)
+            
+            # if (iistation == len(data_loc['value'])-1):
+            #     data_tmp = [ float(ii['ResultValue']) for ii in only_data_with_obs_istation10 ]
+            #     mu = np.mean(data_tmp)
+            #     sig = np.std(data_tmp)
+
+            #     print("All observations:")
+            #     print("   Mean:   {:.4f}".format(np.mean(data_tmp)))
+            #     print("   Stddev: {:.4f}".format(np.std(data_tmp)))
+            #     print("   p1:     {:.4f}".format(np.percentile(data_tmp, 1.0)))
+            #     print("   p5:     {:.4f}".format(np.percentile(data_tmp, 5.0)))
+            #     print("   p50:    {:.4f}".format(np.percentile(data_tmp,50.0)))
+            #     print("   p95:    {:.4f}".format(np.percentile(data_tmp,95.0)))
+            #     print("   p99:    {:.4f}".format(np.percentile(data_tmp,99.0)))
+            #     print("   p99.9:  {:.4f}".format(np.percentile(data_tmp,99.9)))
+            #     for istddev in [1,2,3,4,5,6,7,8,9,10,20,30,50]:
+            #         ndata = np.sum(allval>(np.mean(allval)+istddev*np.std(allval)))
+            #         print("   number of datapoints larger than mean + {:2d}*stddev:    {:5d}  ({:6.4f}% of datapoints)".format(istddev,ndata,ndata/count_all*100.))
+                
+            #     only_data_with_obs_istation11 = [ ii for ii in only_data_with_obs_istation10 if ( (float(ii['ResultValue']) < mu + 6*sig) ) ]
+            # else:
+            #     only_data_with_obs_istation11 = only_data_with_obs_istation10         
+            # ifilter += 1
+            # nfilter_vals[ifilter] += len(only_data_with_obs_istation11)
+
+            # if len(only_data_with_obs_istation8) > 1:
+            #     stop
+
+            only_data_with_obs_istation = only_data_with_obs_istation11
+
+            if len(only_data_with_obs_istation) != 0:
+
+                if not(silent):
+                    print("only_data_with_obs_istation = ",only_data_with_obs_istation)
+
+                count_obs += len(only_data_with_obs_istation)
+                count_stations_w_obs += 1
+
+                if (count_obs != nfilter_vals[ifilter]):
+                    raise ValueError('Not matching station counts. Should not happen.')
+
+                count_filter_type += np.array([ [ ii['ResultSampleFraction'].lower() for ii in only_data_with_obs_istation ].count(ResultSampleFraction_types[jj]) for jj in range(len(ResultSampleFraction_types)) ])
+
+                #print("ResultSampleFraction = ",[ ii['ResultSampleFraction'] for ii in only_data_with_obs_istation ])
+                if ( np.sum(count_filter_type) != count_obs ):
+                    print("")
+                    print("ResultSampleFraction = ",[ ii['ResultSampleFraction'] for ii in only_data_with_obs_istation ])
+                    raise ValueError("ResultSampleFraction Type not known! Please add to 'ResultSampleFraction_types'.")
+                #stop
+
+                # save station with observations
+                tmp = istation
+                tmp['observations'] = only_data_with_obs_istation
+                data_to_save['value'].append(tmp)
+
+            # save observations in record
+            # data_loc['value'][iistation]['observations'] = only_data_with_obs_istation
+
+        print("    Working on station {:5d} of {:5d} ...  stations w/ obs = {:5d}   nobs = {}     type = {}".format(iistation,nstations,count_stations_w_obs,nfilter_vals,count_filter_type))
+
+                
+        data_to_save2 = {'value': []}
+
+        # filter 11: make sure ResultValue is < mean + 6*std-dev (mean, std-dev derived for all datapoints)
+        # --> applied only at the end because mean/stddev calculation needs all data
+        # (a) get mean and stddev of all observations
+        max_data_thresh = 100.0
+        if (variable == 'Total Phosphorus, mixed forms') or (variable == 'Orthophosphate') or (variable == 'Soluble Reactive Phosphorus (SRP)'):
+            data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations'] if float(iobs['ResultValue']) < max_data_thresh ] for station in data_to_save['value'] ]
+            data_tmp_all = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
+        elif (variable in ["Inorganic nitrogen (ammonia, nitrate and nitrite)",
+                           "Organic Nitrogen",
+                           "Total Nitrogen, mixed forms",
+                           "Nitrite", "Inorganic nitrogen (nitrate and nitrite)",
+                           "Nitrate"]):
+            data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations'] if float(iobs['ResultValue']) < max_data_thresh ] for station in data_to_save['value'] ]
+            data_tmp_all = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
+        else:
+            data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
+            data_tmp_all = data_tmp
+        data_tmp     = [ x for xs in data_tmp     for x in xs ]
+        data_tmp_all = [ x for xs in data_tmp_all for x in xs ]
+        print('Number of datapoints discarded .lt. {}: {}'.format(max_data_thresh, len(data_tmp_all)-len(data_tmp)))
+                 
+        mu  = np.mean(data_tmp)
+        sig = np.std(data_tmp)
+        sig_to_apply = 6
+
+        if count_stations_w_obs > 0:
+            print("All observations:")
+            print("   Mean:   {:.4f}".format(np.mean(data_tmp)))
+            print("   Stddev: {:.4f}".format(np.std(data_tmp)))
+            print("   Max:    {:.4f}".format(np.max(data_tmp)))
+            for istddev in [1,2,3,4,5,6,7,8,9,10,20,30,50]:
+                ndata = np.sum(data_tmp>(mu+istddev*sig))
+                if (istddev == sig_to_apply):
+                    extra_str = ' <<< this one is used/applied'
+                else:
+                    extra_str = ''
+                print("   number of datapoints larger than mean + {:2d}*stddev:    {:5d}  ({:6.4f}% of datapoints)  {}".format(istddev,ndata,ndata/len(data_tmp)*100.,extra_str))
+            print('   Note: (datapoints that are larger than max_threshold need to be added to these numbers)')
+
+        count_stations_w_obs = 0
+        count_filter_type = np.array([ 0 for jj in range(len(ResultSampleFraction_types)) ])
+        nfilter_vals[11] = 0
+        count_obs = 0
+        nstations = len(data_to_save['value'])
+        for station in data_to_save['value']:
+
+            tmp = []
+            for iobs in station['observations']:
+                if (float(iobs['ResultValue']) < mu+sig_to_apply*sig):
+                    tmp.append(iobs)
+            if len(tmp) > 0:
+                station['observations'] = tmp
+                data_to_save2['value'].append(station)
+
+                count_stations_w_obs += 1
+                count_obs += len(tmp)
+                nfilter_vals[11] += len(tmp)
+
+                count_filter_type += np.array([ [ ii['ResultSampleFraction'].lower() for ii in tmp ].count(ResultSampleFraction_types[jj]) for jj in range(len(ResultSampleFraction_types)) ])
+                
+
+        print("   Working on station {:5d} of {:5d} ...  stations w/ obs = {:5d}   nobs = {}     type = {}".format(iistation+1,nstations,count_stations_w_obs,nfilter_vals,count_filter_type))  # count_obs
+        print("Number of stations with actual data:      {}".format(count_stations_w_obs))
+        print("Number of observations in total:          {}".format(count_obs))
+        print("Number of observations with filter types: {}".format(count_filter_type))
+
+        with open(filename, 'w', encoding='utf-8') as ff:
+            json.dump(data_to_save2, ff, ensure_ascii=False, indent=4)
+        print("Wrote data to: {}".format(filename))
+
+
+    # # get DOIs
+    # filename = os.path.join('..','data','step_2_filtered_data',subfoldername,variable.replace(',','').replace(' ','_')+"_obs.json"
+    # if os.path.exists(filename):
+
+    #     print("Read data from: {}".format(filename))
+    #     with open(filename, 'r', encoding='utf-8') as ff:
+    #         data_obs = json.load(ff)
+
+    #     iDOI = np.unique([ ii['DOI'] for ii in data_obs['value'] ])
+    #     DOI = list( np.unique( DOI + list(iDOI) ) )
+
+    #     print("Number of DOIs collected: {}".format(len(DOI)))
+
+
+        
+
+# # request informtion for these DOIs from DataStream
+# tmp = []
+# for iDOI in DOI:
+    
+#     variable_encode = variable.replace(',','%2C').replace(' ','%20')
+#     api_str = "https://api.datastream.org/v1/odata/v4/Metadata?$top=5000&$filter=DOI%20eq%20%27"+iDOI+"%27&$select=DOI%2CDatasetName%2CDataUploadOrganization%2CDataCollectionOrganization"
+
+#     headers = {'x-api-key': '{0}'.format(DATASTREAM_API_KEY)}
+#     response = requests.get(api_str, headers=headers)
+
+#     if check_status_datastream(response.status_code):
+#         # load data
+#         data_doi_new = json.loads(response.content.decode('utf-8'))
+#         keys = data_doi_new.keys()
+#         if len(data_doi_new['value']) > 1:
+#             raise ValueError("DOI {} found multiple times. This can't happen...")
+#         else:
+#             tmp.append( data_doi_new['value'][0] )
+#     else:
+#         tmp.append( {} )
+
+# data_doi = { 'value': tmp}
+
+# filename = os.path.join('..','data','step_2_filtered_data',subfoldername,'doi.json')
+# with open(filename, 'w', encoding='utf-8') as ff:
+#     json.dump(data_doi, ff, ensure_ascii=False, indent=4)
+# print("Wrote data to: {}".format(filename))
