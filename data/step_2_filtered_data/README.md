@@ -3,7 +3,7 @@
 The raw data are filtered applying script:
 
 ```
-python 2_filter_raw_data.py
+python 2_filter_raw_data_from_datastream.py
 ```
 
 The following filters are applied in the specific order:

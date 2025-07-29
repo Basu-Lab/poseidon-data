@@ -169,9 +169,9 @@ variables = [ #
               #
               #                                           # MethodSpeciation
               ## "Organic phosphorus",                       # as P                         # has no datapoints for filtered/unfiltered
-              #"Soluble Reactive Phosphorus (SRP)",        # as P or PO4 * 0.326 = as P
-              #"Orthophosphate",                           # as P or PO4 * 0.326 = as P
-              #"Total Phosphorus, mixed forms",            # as P or PO4 * 0.326 = as P
+              "Soluble Reactive Phosphorus (SRP)",        # as P or PO4 * 0.326 = as P
+              "Orthophosphate",                           # as P or PO4 * 0.326 = as P
+              "Total Phosphorus, mixed forms",            # as P or PO4 * 0.326 = as P
               #
               "Inorganic nitrogen (ammonia, nitrate and nitrite)",   # as N
               "Organic Nitrogen",                                    # as N
