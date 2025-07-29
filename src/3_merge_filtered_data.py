@@ -239,9 +239,6 @@ if do_JSON:
                             else:
                                 data_obs[variable][idate] = [obs[iidate]]
 
-                    #if station == '216889':
-                    #    stop
-
                     # just to be on the safe side; because they got filtered and cant be used anymore
                     del nobs
                     del dates
@@ -251,14 +248,10 @@ if do_JSON:
                     # average in case there is multiple observations
                     dates = list(np.sort(list(data_obs[variable].keys())))
                     for iidate,idate in enumerate(dates):
-                        #if len(data_obs[variable][idate]) > 1:
-                        #    print('here')
 
                         # we are assuming that these can be averaged
-                        #data_obs[variable][idate] = np.mean(data_obs[variable][idate])
+                        # data_obs[variable][idate] = np.mean(data_obs[variable][idate])
                         data_obs[variable][idate] = np.median(data_obs[variable][idate])
-                        #else:
-                        #    data_obs[variable][idate] = None
                     
                     # just collect all unique dates across all variables
                     dates_all.append(list(dates))
@@ -279,7 +272,7 @@ if do_JSON:
             data_obs_combined = { }
             for iidate,idate in enumerate(dates_all):
 
-                # see flow chart on Monday under "Datastream" 
+                # see flowchart for nitrogen 
                 if nutrient_type == 'nitrogen':
 
                     ivals = { vv: data_obs[vv][idate] for vv in variables if idate in data_obs[vv].keys() }
@@ -351,4 +344,7 @@ if do_JSON:
         print('')
         print('Total number of stations with data:                        {}'.format(len(stations)))
         print('Total number of stations with more than {} years with data: {}'.format(min_years_with_obs,nstations_with_enough_data))
+        print('Total number of observations across these stations:        {} (~{:.1f}/station)'.format(
+            np.sum([ len(json_all_stations[ii]['data_obs']) for ii in json_all_stations ]),
+            np.sum([ len(json_all_stations[ii]['data_obs']) for ii in json_all_stations ])/nstations_with_enough_data))
 
