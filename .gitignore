@@ -5,6 +5,7 @@
 data/step_1_offline_data/[0-9]*
 data/step_2_filtered_data/[0-9]*
 data/step_3_merged_data/[0-9]*
+data/step_x_post-processing/**/*.png
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
