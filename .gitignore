@@ -1,6 +1,15 @@
 # MacOS files
 **.DS_Store
 
+# some screenshots
+data/step_2_filtered_data/*.png
+
+# some additional offline analysis
+data/step_x_post-processing/nitins_trend_analysis/Data_in_lake_winnipeg*
+
+# derived files
+data/step_x_post-processing/extract_coordinates_only/coordinates_wq_stations.csv
+
 # Offline data retrieved from Datastream (most of them are too large for GitHub)
 data/step_1_offline_data/[0-9]*
 data/step_2_filtered_data/[0-9]*
