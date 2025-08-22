@@ -65,6 +65,8 @@ stations_to_process='all'
 nutrient_types     = 'nitrogen,total phosphorus,dissolved phosphorus'  # list of nutrient types to process
 min_years_with_obs = 0              # stations only with at least this many years with data will be written to file (set to 0 to include all stations)
 version            = '20250728'     # version of filtered data; needs to be name of sub-folder in "data/step_2_filtered_data"
+version            = '20250809'
+version            = '20250810' 
 
 parser  = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter,
                                   description='''Merge filtered nutrient observations per variable (e.g., nitrate and nitrite) to combined nutrient observation (e.g., nitrogen).''')
@@ -173,6 +175,7 @@ if do_JSON:
         json_all_stations = {}
 
         nstations_with_enough_data = 0
+        tmp_nobs = 0
         for istation,station in enumerate(stations):
 
             if not(silent):
@@ -251,6 +254,7 @@ if do_JSON:
 
                         # we are assuming that these can be averaged
                         # data_obs[variable][idate] = np.mean(data_obs[variable][idate])
+                        tmp_nobs += len(data_obs[variable][idate])
                         data_obs[variable][idate] = np.median(data_obs[variable][idate])
                     
                     # just collect all unique dates across all variables
@@ -317,7 +321,11 @@ if do_JSON:
             # years between 2000 and 2025
             #nyears=np.sum([ str(ii) in np.unique([ ii[0:4] for ii in dates_all ]) for ii in range(2000,2025) ])
             # years between 1980 and 2019
-            nyears=np.sum([ str(ii) in np.unique([ ii[0:4] for ii in dates_all ]) for ii in range(1980,2019) ])
+            #nyears=np.sum([ str(ii) in np.unique([ ii[0:4] for ii in dates_all ]) for ii in range(1980,2019) ])
+            # years between 1980 and 2025
+            nyears=np.sum([ str(ii) in np.unique([ ii[0:4] for ii in dates_all ]) for ii in range(1980,2025) ])
+            # years between 1900 and 2200
+            nyears=np.sum([ str(ii) in np.unique([ ii[0:4] for ii in dates_all ]) for ii in range(1900,2200) ])
             if nyears > min_years_with_obs:
                 nstations_with_enough_data += 1
 
@@ -331,7 +339,8 @@ if do_JSON:
             else:
                 if not(silent):
                     print("Station does only have {} years with observations which is smaller than minimum nmber of years specified (i.e., {}). Will be discarded in output.".format(nyears,min_years_with_obs))
-
+                    
+        print('Merged this many datapoints (can be multiple variables merged or multiple obs per day): {}'.format(tmp_nobs) )
 
         if do_JSON:
 
