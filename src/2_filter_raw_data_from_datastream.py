@@ -33,8 +33,9 @@ import sys
 import datetime
 
 
-source          = 'offline'  # data have been downloaded with script "1_download_raw_data_from_dataset.py"
-version_offline = '20240117' # when were data downloaded? name of folder in "offline_data"; 
+source          = 'offline'   # data have been downloaded with script "1_download_raw_data_from_dataset.py"
+version_offline = '20240117'  #'20240117' # when were data downloaded? name of folder in "offline_data";
+versions_offline = ['20240117','20250808']
 
 # name of subfolder for filtered data
 subfoldername = '{:04d}{:02d}{:02d}'.format(datetime.datetime.today().year,datetime.datetime.today().month,datetime.datetime.today().day)
@@ -164,11 +165,11 @@ def data_unify_speciation(data):
     return data
 
 # see all variables in tab "CharacteristicName LOOKUP" in Excel file "DataStream Upload Template 2.8.xlsb"
-# https://datastreamorg.sharepoint.com/:x:/s/Datastream/EaqcNGHom7BFlRi6bRY4VDoBy6ECq6v3bbUyeb0B3S3HGg?e=75aBTl
+# https://datastreamorg.sharepoint.com/:x:/s/Datastream/EXSHilAnGzxBguetm0SYBFMBi09Gj6knQNjlkx5LZfG8rA
 variables = [ #
               #
               #                                           # MethodSpeciation
-              ## "Organic phosphorus",                       # as P                         # has no datapoints for filtered/unfiltered
+              ## "Organic phosphorus",                    # as P                         # has no datapoints for filtered/unfiltered
               "Soluble Reactive Phosphorus (SRP)",        # as P or PO4 * 0.326 = as P
               "Orthophosphate",                           # as P or PO4 * 0.326 = as P
               "Total Phosphorus, mixed forms",            # as P or PO4 * 0.326 = as P
@@ -196,6 +197,15 @@ ResultSampleFraction_types = [ #
                                #"suspended"
                             ]
 
+ResultDetectionCondition_types = ['',
+                                  'Above Detection/Quantification Limit',
+                                  'Below Detection/Quantification Limit',
+                                  'Detected Not Quantified',
+                                  'Not Detected',
+                                  'Not Reported',
+                                  'Unable to Measure',
+                                  None]
+
 ResultUnit_types       = ["mg/L", "ug/L", "ug/m3", "ppm", "ppb"] # discard: None, 'None', "L", "mg/g", "mg/kg", "ug/g", "%", "umol/L", "mmol/L"
 ResultStatusID_notypes = ['preliminary', 'rejected']             # accept: None, 'accepted', 'final', 'validated'
 ResultValueType_types  = ['actual']                              # discard: 'blank corrected', 'calculated', 'control adjusted', 'estimated'
@@ -218,6 +228,7 @@ MonitoringLocationType_count = [ 0 for ii in range(len(MonitoringLocationType_ty
 # date range
 daterange_start = '1980-01-01'
 daterange_end   = '2018-12-31'
+daterange_end   = '2025-12-31'
 
 DOI = []
 
@@ -228,21 +239,39 @@ for variable in variables:
 
     if source == 'offline':
 
-        # read csv file to a list of dictionaries
-        filename = os.path.join('..','data','step_1_offline_data',version_offline,'Locations_for_variable_'+variable.replace(' ','_')+'.csv')
+        data_loc = {}
+        for version_offline in versions_offline:
+            
+            # read csv file to a list of dictionaries
+            filename = os.path.join('..','data','step_1_offline_data',version_offline,'Locations_for_variable_'+variable.replace(' ','_')+'.csv')
 
-        if Path(filename).exists():
-            with open(filename, 'r') as ff:
-                csv_reader = csv.DictReader(ff)
-                data = [row for row in csv_reader]
+            if Path(filename).exists():
+                with open(filename, 'r') as ff:
+                    csv_reader = csv.DictReader(ff)
+                    data = [row for row in csv_reader]
 
-            data_loc = { 'value': data }
-        else:
-            data_loc = { 'value': [] }
+                if len( data_loc ) == 0:
+                    data_loc = { 'value': data }
+                else:
+                    data_loc = { 'value': data_loc['value'] + data }
+            else:
+                raise ValueError('File {} not found.'.format(filename))
+                # data_loc = { 'value': [] }
 
     else:
         raise ValueError('Source type not implemented. Needs to be one of ["offline"]')
-            
+
+    IDs = [ idata_loc['Id'] for idata_loc in data_loc['value'] ]
+
+    # in new version of Datastream locations can appear multiple times
+    # --> make them unique
+    IDs_unique = list(np.unique(IDs))
+    tmp = []
+    for ii in IDs_unique:
+        tmp.append( data_loc['value'][IDs.index(ii)] )
+    data_loc['value'] = tmp
+    IDs = IDs_unique
+
     # number of stations
     nstations = len(data_loc['value'])
     print("Number of stations downloaded from DataStream: {}".format(nstations))
@@ -251,8 +280,6 @@ for variable in variables:
         print('No data found on DataStream')
         continue
         raise ValueError('No data found on DataStream')
-
-    IDs = [ idata_loc['Id'] for idata_loc in data_loc['value'] ]
 
     for idata_loc in data_loc['value']:
         if not(idata_loc['MonitoringLocationType'] in MonitoringLocationType_types_all):
@@ -263,8 +290,9 @@ for variable in variables:
     print("MonitoringLocationType_count:")
     for ii in range(len(MonitoringLocationType_count)):
         if (MonitoringLocationType_count[ii] > 0):
-            print("   {}: {}".format(MonitoringLocationType_types_all[ii],MonitoringLocationType_count[ii]))
+            print("   {:20s}: {:6d} ({:3.1f}%)".format(MonitoringLocationType_types_all[ii],MonitoringLocationType_count[ii],MonitoringLocationType_count[ii]/np.sum(MonitoringLocationType_count)*100.))
 
+    #stop
     # continue
 
     # -------------------------------
@@ -272,21 +300,30 @@ for variable in variables:
     # -------------------------------
 
     filename = os.path.join('..','data','step_2_filtered_data',subfoldername,variable.replace(',','').replace(' ','_')+"_tmp.json")
-    if not(os.path.exists(filename)):
+    if True: #not(os.path.exists(filename)):
 
         if source == 'offline':
 
-            # read csv file to a list of dictionaries
-            filename_in = os.path.join('..','data','step_1_offline_data',version_offline,'Observations_for_variable_'+variable.replace(' ','_')+'.csv')
+            data = {}
+            for version_offline in versions_offline:
 
-            if Path(filename_in).exists():
-                with open(filename_in, 'r') as ff:
-                    csv_reader = csv.DictReader(ff)
-                    data = [row for row in csv_reader]
-
-                data_rec = { 'value': data }
-            else:
-                data_rec = { 'value': [] }
+                # read csv file to a list of dictionaries
+                filename_in = os.path.join('..','data','step_1_offline_data',version_offline,'Observations_for_variable_'+variable.replace(' ','_')+'.csv')
+            
+                if Path(filename_in).exists():
+                    with open(filename_in, 'r') as ff:
+                        csv_reader = csv.DictReader(ff)
+                        #data = [row for row in csv_reader]   # this does not handle awkward duplicate entries
+                        #data = {row['Id']: row for row in csv_reader} # this avoid duplicates (by 'Id') --> uses last entry
+                        for row in csv_reader:
+                            if not(row['Id'] in data.keys()):
+                                data[row['Id']] = row
+                            #else:
+                            #    print('WARNING: duplicate observation found. Id: {}'.format(row['Id']))
+                else:
+                    raise ValueError('File {} not found.'.format(filename_in))
+                    
+            data_rec = { 'value': [ data[ii] for ii in data ] }
 
         else:
             raise ValueError('Source type not implemented. Needs to be one of ["download", "offline"]')
@@ -298,18 +335,34 @@ for variable in variables:
             json.dump(only_data_with_obs, ff, ensure_ascii=False, indent=4)
         print("Wrote data to: {}".format(filename))
 
-    else:
+    else: 
 
         print("Read data from: {}".format(filename))
         with open(filename, 'r', encoding='utf-8') as ff:
             only_data_with_obs = json.load(ff)
 
+            
+    count_speciations = { jj: 0 for jj in np.unique([ idata['MethodSpeciation'] for idata in only_data_with_obs ]) }
+    for idata in only_data_with_obs:
+        count_speciations[idata['MethodSpeciation']] += 1
+    print('Method speciation for ALL raw datapoints (before any filtering; filter 0):')
+    
+    count_speciations_total = np.sum([ count_speciations[jj] for jj in count_speciations ])
+    for jj in count_speciations:
+        if jj == '':
+            print('   {:20s}: {:8d} ({:>3.1f} %)'.format('[blank]',count_speciations[jj],count_speciations[jj]/count_speciations_total*100.))
+        else:
+            print('   {:20s}: {:8d} ({:>3.1f} %)'.format(jj,count_speciations[jj],count_speciations[jj]/count_speciations_total*100.))
+    print('   {:20s}: {:8d} ({:>3.1f} %)'.format('TOTAL',count_speciations_total,100.))
+
 
     filename = os.path.join('..','data','step_2_filtered_data',subfoldername,variable.replace(',','').replace(' ','_')+"_obs.json")
-    if not(os.path.exists(filename)):
+    if True: #not(os.path.exists(filename)):
         count_obs = 0
         count_stations_w_obs = 0
         count_filter_type = np.array([ 0 for jj in range(len(ResultSampleFraction_types)) ])
+        count_detection_cond_type = np.array([ 0 for jj in range(len(ResultDetectionCondition_types)) ])
+        obs_detection_cond_below = []
 
         data_to_save = {'value': []}
         nfilters = 12
@@ -335,6 +388,7 @@ for variable in variables:
             # filter 1: filter entries needed that are none
             only_data_with_obs_istation1 = [ ii for ii in only_data_with_obs_istation0 if ( not(ii['ResultValue']            is None)  and
                                                                                             not(ii['ResultValue']           == 'None') and
+                                                                                            not(ii['ResultValue']           == '')     and  # there are lots that are '' (mostly because BelowDetectionLimit)
                                                                                             not(ii['ResultUnit']             is None)  and
                                                                                             not(ii['ResultUnit']            == 'None') and
                                                                                             not(ii['ResultSampleFraction']   is None)  and  # there are lots with None
@@ -346,6 +400,16 @@ for variable in variables:
             #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
 
             # filter 2: make sure ResultDetectionCondition is set to None
+
+            # just count for stats:
+            for ii in only_data_with_obs_istation1:
+                count_detection_cond_type[ResultDetectionCondition_types.index(ii['ResultDetectionCondition'])] += 1
+                if ii['ResultDetectionCondition'] == 'Below Detection/Quantification Limit':
+                    if (ii['ResultValue'] == ''):
+                        obs_detection_cond_below.append(np.nan)  # can be empty, units not converted, not in 'as P' or 'as N'
+                    else:
+                        obs_detection_cond_below.append(float(ii['ResultValue']))  # can be empty, units not converted, not in 'as P' or 'as N'
+            
             if source == 'offline':
                 only_data_with_obs_istation2 = [ ii for ii in only_data_with_obs_istation1 if ( (ii['ResultDetectionCondition']  is None) or (ii['ResultDetectionCondition']  == '') ) ]
             else:
@@ -544,10 +608,26 @@ for variable in variables:
         print("Number of stations with actual data:      {}".format(count_stations_w_obs))
         print("Number of observations in total:          {}".format(count_obs))
         print("Number of observations with filter types: {}".format(count_filter_type))
+        print("Before filtering for ResultDetectionCondition (filter 2) types are:")
+        for iii,ii in enumerate(ResultDetectionCondition_types):
+            if ResultDetectionCondition_types[iii] is None:
+                print("   {:40s}: {:8d}".format('None',count_detection_cond_type[iii]))
+            elif ResultDetectionCondition_types[iii] == '':
+                print("   {:40s}: {:8d}".format('[blank]',count_detection_cond_type[iii]))
+            else:
+                print("   {:40s}: {:8d}".format(ResultDetectionCondition_types[iii],count_detection_cond_type[iii]))
+        print("   {:40s}: {:8d}".format("TOTAL",np.sum(count_detection_cond_type)))
+        if np.sum(count_detection_cond_type) != nfilter_vals[1]:
+            raise ValueError('Missing some ResultDetectionCondition')
+        if np.any(~np.isnan(obs_detection_cond_below)):
+            print('Are there any actual result values under category "Below Detection Limit"? -- YES')
+        else:
+            print('Are there any actual result values under category "Below Detection Limit"? -- NO')
 
         with open(filename, 'w', encoding='utf-8') as ff:
             json.dump(data_to_save2, ff, ensure_ascii=False, indent=4)
         print("Wrote data to: {}".format(filename))
+
 
 
     # # get DOIs
