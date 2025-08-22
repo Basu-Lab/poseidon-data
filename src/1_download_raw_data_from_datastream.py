@@ -52,7 +52,7 @@ if not(username is None):
 variables = [                                            
               "Soluble Reactive Phosphorus (SRP)",        
               "Orthophosphate",                           
-              #"Total Phosphorus, mixed forms",            
+              "Total Phosphorus, mixed forms",            
               "Inorganic nitrogen (ammonia, nitrate and nitrite)",   
               "Organic Nitrogen",                                   
               "Total Nitrogen, mixed forms",                     
