@@ -30,7 +30,9 @@
 #       Nat. Geosci. 16, 893–900 (2023).
 #       https://doi.org/10.1038/s41561-023-01257-5
 #
-# python perform_nitins_trend_analysis.py -i '../../data/step_3_merged_data/20250729' -m 15
+# python perform_nitins_trend_analysis.py -i '../../data/step_3_merged_data/20250729' -m 15 -y 2 -a 0.05
+
+# python perform_nitins_trend_analysis.py -i '../../data/step_3_merged_data/20250813' -m 0 -y 12 -a 0.05
 
 
 
@@ -40,7 +42,6 @@
 # nlag=None            uses all available lags
 # nlag='significant'   adjusts Yue-Wang for using only lags that are significantly different from 0 (which is what Hamed-Rao already does)
 nlag = 'significant'   # 1  # None == 'all'  # 'significant' == use only significant lags (is already in place for Hamed-Rao with None)
-alpha = 0.05 #0.99999
 
 import os
 import sys
@@ -57,7 +58,11 @@ import json
 import numpy as np
 import time
 from scipy.stats import norm
-import pymannkendall as mk     # some modifications, i.e, dump ACF values and use only significant lags for Yue-Wang
+import pymannkendall as mk     # some modifications, i.e,
+#                              #    (a) dump ACF values
+#                              #    (b) use only significant lags for Yue-Wang
+#                              #    (c) fix de-trending bug in Hamed-Rao
+#                              #    (d) use ACF calulation that allows for missing values in Hamed-Rao
 #                              # code: /Users/julemai/.pyenv/versions/3.11.9/envs/env-3.11.9/lib/python3.11/site-packages/pymannkendall/pymannkendall.py
 
 import color                            # in lib/
@@ -73,9 +78,11 @@ plt.close('all')
 
 outtype            = 'png'
 nutrient_types     = 'nitrogen,total phosphorus,dissolved phosphorus'
-inputpath          = os.path.join('..','..','data','step_3_merged_data','20250729')
+inputpath          = os.path.join('..','..','data','step_3_merged_data','20250813') #'20250810') #'20250729')
 outputpath         = os.path.join('..','..','data','step_x_post-processing','nitins_trend_analysis')
 min_years_with_obs = 15
+max_years_no_data  = 2
+alpha              = 0.05  #0.99999
 
 parser  = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter,
                                   description='''Do Nitin's trend analysis.''')
@@ -84,15 +91,23 @@ parser.add_argument('-n', '--nutrient_types', action='store', default=nutrient_t
 parser.add_argument('-i', '--inputpath', action='store', default=inputpath, dest='inputpath',
                     help="Path with all the input files (Default: ./")
 parser.add_argument('-m', '--min_years_with_obs', action='store', default=min_years_with_obs, dest='min_years_with_obs',
-                    help="Minimum nunber of years with data (Default: 15")
+                    help="Minimum nunber of years with data; important for reading pre-processed data. (Default: 15)")
+parser.add_argument('-y', '--max_years_no_data', action='store', default=max_years_no_data, dest='max_years_no_data',
+                    help="Maximum number of years with missing data; important for processing. (Default: 2)")
+parser.add_argument('-a', '--alpha', action='store', default=alpha, dest='alpha',
+                    help="Significance level. (Default: 0.05)")
 
 args               = parser.parse_args()
 inputpath          = args.inputpath
 nutrient_types     = args.nutrient_types
 min_years_with_obs = args.min_years_with_obs
+max_years_no_data  = args.max_years_no_data
+alpha              = args.alpha
 
-min_years_with_obs = int(min_years_with_obs)
 nutrient_types = nutrient_types.split(',')
+min_years_with_obs = int(min_years_with_obs)
+max_years_no_data  = int(max_years_no_data)
+alpha              = float(alpha)
 
 del parser, args
 
@@ -100,6 +115,39 @@ del parser, args
 if not(os.path.exists(outputpath)):
     os.mkdir(outputpath)
 
+bbox_lake_winnipeg = {'min_lat':45.5,'max_lat':55.6,'min_lon':-118.0,'max_lon':-89.3}
+
+
+# # filtered data (not merged yet)
+# filenames = ['Inorganic_nitrogen_(ammonia_nitrate_and_nitrite)_obs.json', 
+#              'Inorganic_nitrogen_(nitrate_and_nitrite)_obs.json', 
+#              'Nitrate_obs.json', 
+#              'Nitrite_obs.json', 
+#              'Organic_Nitrogen_obs.json', 
+#              'Orthophosphate_obs.json', 
+#              'Soluble_Reactive_Phosphorus_(SRP)_obs.json', 
+#              'Total_Nitrogen_mixed_forms_obs.json', 
+#              'Total_Phosphorus_mixed_forms_obs.json']
+
+# for filename in filenames:
+#     with open(os.path.join(os.path.join('..','..','data','step_2_filtered_data','20250810'),filename), 'r', encoding='utf-8') as ff:   # '20250728'
+#         tmp = json.load(ff)
+
+#     n_station_in_lake_winnipeg = np.sum( [ float(tmp['value'][kk]['Latitude']) < bbox_lake_winnipeg['max_lat'] and
+#                                            float(tmp['value'][kk]['Latitude']) > bbox_lake_winnipeg['min_lat'] and
+#                                            float(tmp['value'][kk]['Longitude']) < bbox_lake_winnipeg['max_lon'] and
+#                                            float(tmp['value'][kk]['Longitude']) > bbox_lake_winnipeg['min_lon']
+#                                            for kk in range(len(tmp['value'])) ])
+#     n_obs_in_lake_winnipeg = np.sum( [ len(tmp['value'][kk]['observations']) for kk in range(len(tmp['value']))
+#                                             if float(tmp['value'][kk]['Latitude']) < bbox_lake_winnipeg['max_lat'] and
+#                                                float(tmp['value'][kk]['Latitude']) > bbox_lake_winnipeg['min_lat'] and
+#                                                float(tmp['value'][kk]['Longitude']) < bbox_lake_winnipeg['max_lon'] and
+#                                                float(tmp['value'][kk]['Longitude']) > bbox_lake_winnipeg['min_lon']
+#                                          ] )
+
+#     print("Number of stations in Lake Winnipeg area ({:58s}): {} ({} obs)".format(filename,n_station_in_lake_winnipeg,n_obs_in_lake_winnipeg))
+
+# stop
 
 if True:
 
@@ -108,6 +156,8 @@ if True:
     station_annual_mean = {}
     trend_original = {}
     trend_hamed_rao = {}
+    #trend_hamed_rao_detrend = {} # is same as original Hamed-Rao
+    trend_hamed_rao_nanacf = {}
     trend_yue_wang = {}
     trends = {}
     json_all_stations = {}
@@ -121,6 +171,19 @@ if True:
             json_all_stations[nutrient_type] = json.load(ff)
 
         stations[nutrient_type] = list(json_all_stations[nutrient_type].keys())
+
+        n_station_in_lake_winnipeg = np.sum( [ float(json_all_stations[nutrient_type][kk]['lat']) < bbox_lake_winnipeg['max_lat'] and
+                                       float(json_all_stations[nutrient_type][kk]['lat']) > bbox_lake_winnipeg['min_lat'] and
+                                       float(json_all_stations[nutrient_type][kk]['lon']) < bbox_lake_winnipeg['max_lon'] and
+                                       float(json_all_stations[nutrient_type][kk]['lon']) > bbox_lake_winnipeg['min_lon']
+                                       for kk in stations[nutrient_type] ])
+        n_obs_in_lake_winnipeg = np.sum( [ len(json_all_stations[nutrient_type][kk]['data_obs']) for kk in stations[nutrient_type]
+                                            if float(json_all_stations[nutrient_type][kk]['lat']) < bbox_lake_winnipeg['max_lat'] and
+                                               float(json_all_stations[nutrient_type][kk]['lat']) > bbox_lake_winnipeg['min_lat'] and
+                                               float(json_all_stations[nutrient_type][kk]['lon']) < bbox_lake_winnipeg['max_lon'] and
+                                               float(json_all_stations[nutrient_type][kk]['lon']) > bbox_lake_winnipeg['min_lon']
+                                         ] )
+        print("Number of stations in Lake Winnipeg area (pre-filter): {} ({} obs)".format(n_station_in_lake_winnipeg,n_obs_in_lake_winnipeg))
 
         n_2014_2018 = np.sum([ np.sum([ str(jj) in np.unique([ ii[0:4] for ii in json_all_stations[nutrient_type][kk]['data_obs'] ]) for jj in range(2014,2019) ]) == 5 for kk in stations[nutrient_type] ])
         n_2013_2017 = np.sum([ np.sum([ str(jj) in np.unique([ ii[0:4] for ii in json_all_stations[nutrient_type][kk]['data_obs'] ]) for jj in range(2013,2018) ]) == 5 for kk in stations[nutrient_type] ])
@@ -151,17 +214,35 @@ if True:
         # ---------------------
         # annual mean concentrations for each watershed for each year (2002-2018)
         # ---------------------
+        # start with all stations again
+        stations[nutrient_type] = list(json_all_stations[nutrient_type].keys())
+
+        # derive annual means (2002-2018) --> now: (2002-2025)
         station_annual_mean[nutrient_type] = { istation: { iyear:
                                                 #np.mean([ json_all_stations[nutrient_type][istation]['data_obs'][iobs] for iobs in json_all_stations[nutrient_type][istation]['data_obs'] if iobs[0:4] == str(iyear) ])
                                                 np.median([ json_all_stations[nutrient_type][istation]['data_obs'][iobs] for iobs in json_all_stations[nutrient_type][istation]['data_obs'] if iobs[0:4] == str(iyear) ])
                                                 if  len([ json_all_stations[nutrient_type][istation]['data_obs'][iobs] for iobs in json_all_stations[nutrient_type][istation]['data_obs'] if iobs[0:4] == str(iyear) ])>0
                                                 else np.nan
-                                            for iyear in range(2002,2019) }
+                                            #for iyear in range(2002,2019) }
+                                            for iyear in range(2002,2026) }
                                     for istation in stations[nutrient_type] }
 
-        # filter out stations that have nan's in them: at most 2 years with missing data
-        stations[nutrient_type] = [ istation for istation in stations[nutrient_type] if (np.sum([ np.isnan(station_annual_mean[nutrient_type][istation][ii]) for ii in station_annual_mean[nutrient_type][istation] ])<3)]
-        print('Number of stations with at most 2 NaN in annual means: {}'.format(len(stations[nutrient_type])))
+        # filter out stations that have nan's in them: at most <max_years_no_data> years with missing data
+        stations[nutrient_type] = [ istation for istation in stations[nutrient_type] if (np.sum([ np.isnan(station_annual_mean[nutrient_type][istation][ii]) for ii in station_annual_mean[nutrient_type][istation] ])<=max_years_no_data)]
+        print('Number of stations with at most {} NaN in annual means: {}'.format(max_years_no_data,len(stations[nutrient_type])))
+
+        n_station_in_lake_winnipeg = np.sum( [ float(json_all_stations[nutrient_type][kk]['lat']) < bbox_lake_winnipeg['max_lat'] and
+                                       float(json_all_stations[nutrient_type][kk]['lat']) > bbox_lake_winnipeg['min_lat'] and
+                                       float(json_all_stations[nutrient_type][kk]['lon']) < bbox_lake_winnipeg['max_lon'] and
+                                       float(json_all_stations[nutrient_type][kk]['lon']) > bbox_lake_winnipeg['min_lon']
+                                       for kk in stations[nutrient_type] ])
+        n_obs_in_lake_winnipeg = np.sum( [ len(json_all_stations[nutrient_type][kk]['data_obs']) for kk in stations[nutrient_type]
+                                            if float(json_all_stations[nutrient_type][kk]['lat']) < bbox_lake_winnipeg['max_lat'] and
+                                               float(json_all_stations[nutrient_type][kk]['lat']) > bbox_lake_winnipeg['min_lat'] and
+                                               float(json_all_stations[nutrient_type][kk]['lon']) < bbox_lake_winnipeg['max_lon'] and
+                                               float(json_all_stations[nutrient_type][kk]['lon']) > bbox_lake_winnipeg['min_lon']
+                                         ] )
+        print("Number of stations in Lake Winnipeg area (post-filter): {} ({} obs)".format(n_station_in_lake_winnipeg,n_obs_in_lake_winnipeg))
 
         # ---------------------
         # Mann-Kendall Trend Test
@@ -176,21 +257,35 @@ if True:
                                                        'intercept': mk.hamed_rao_modification_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).intercept,
                                                        'acf_1': mk.hamed_rao_modification_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).acf_1 }
                                            for istation in stations[nutrient_type] }
+        # trend_hamed_rao_detrend[nutrient_type] = { istation: { 'trend': mk.hamed_rao_modification_detrend_fix_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).trend,
+        #                                                        'slope': mk.hamed_rao_modification_detrend_fix_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).slope,
+        #                                                        'intercept': mk.hamed_rao_modification_detrend_fix_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).intercept,
+        #                                                        'acf_1': mk.hamed_rao_modification_detrend_fix_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).acf_1 }
+        #                                    for istation in stations[nutrient_type] }
+        trend_hamed_rao_nanacf[nutrient_type] = { istation: { 'trend': mk.hamed_rao_modification_nanacf_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).trend,
+                                                              'slope': mk.hamed_rao_modification_nanacf_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).slope,
+                                                              'intercept': mk.hamed_rao_modification_nanacf_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).intercept,
+                                                              'acf_1': mk.hamed_rao_modification_nanacf_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).acf_1 }
+                                           for istation in stations[nutrient_type] }
         trend_yue_wang[nutrient_type]  = { istation: { 'trend': mk.yue_wang_modification_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).trend,
                                                        'slope': mk.yue_wang_modification_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).slope,
                                                        'intercept': mk.yue_wang_modification_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).intercept,
                                                        'acf_1': mk.yue_wang_modification_test([ [station_annual_mean[nutrient_type][istation][ii]] for ii in station_annual_mean[nutrient_type][istation] ],alpha=alpha,lag=nlag).acf_1 }
                                            for istation in stations[nutrient_type] }
-        trends[nutrient_type] = [trend_original[nutrient_type], trend_hamed_rao[nutrient_type], trend_yue_wang[nutrient_type]]
+        trends[nutrient_type] = [ trend_original[nutrient_type],
+                                  trend_hamed_rao[nutrient_type],
+                                  #trend_hamed_rao_detrend[nutrient_type],
+                                  trend_hamed_rao_nanacf[nutrient_type],
+                                  trend_yue_wang[nutrient_type] ]
             
 
     # ----------------------
     # plot map
     # ----------------------
-    trends_str = ['trend_original', 'trend_hamed_rao', 'trend_yue_wang']
+    trends_str = ['trend_original', 'trend_hamed_rao', 'trend_hamed_rao_nanacf', 'trend_yue_wang'] #'trend_hamed_rao_detrend', 
     regions = ['canada', 'erie-ontario-huron']
 
-    if True:
+    if True: #False: #True:
     
         for region in regions:
 
@@ -395,10 +490,10 @@ if True:
 
             if (iouttype == 'pdf'):
                 # print('Plot PDF ', pdffile)
-                pdffile     = os.path.join(outputpath,'maps','map_trend_concentrations_{}_lag={}.{}'.format(region,str(nlag),iouttype))
+                pdffile     = os.path.join(outputpath,'maps','map_trend_concentrations_{}_lag={}_maxnodata={}_alpha={}.{}'.format(region,str(nlag),str(max_years_no_data),str(alpha),iouttype))
                 pdf_pages = PdfPages(pdffile)
             elif (iouttype == 'png'):
-                pngfile     = os.path.join(outputpath,'maps','map_trend_concentrations_{}_lag={}.{}'.format(region,str(nlag),iouttype))
+                pngfile     = os.path.join(outputpath,'maps','map_trend_concentrations_{}_lag={}_maxnodata={}_alpha={}.{}'.format(region,str(nlag),str(max_years_no_data),str(alpha),iouttype))
                 print('Plot PNG ', pngfile)
             else:
                 print('Plot X')
@@ -559,10 +654,15 @@ if True:
                     if iplot%len(trends_str) == 1:
                         #sub.text(0.5,0.98,str2tex("{}".format(nutrient_type).title(),usetex=usetex)),
                         title_string = "{}".format(nutrient_type).title()
-                        sub.text(-0.01,0.5,str2tex(title_string,usetex=usetex),
+                        sub.text(-0.055,0.5,str2tex(title_string,usetex=usetex),
                                          verticalalignment='center',horizontalalignment='right',
                                          rotation=90,
                                          fontsize=textsize+2,transform=sub.transAxes)
+                        title_string = "(N$_\mathrm{{stations}}$ = {})".format(len(stations[nutrient_type]))
+                        sub.text(-0.01,0.5,str2tex(title_string,usetex=usetex),
+                                         verticalalignment='center',horizontalalignment='right',
+                                         rotation=90,
+                                         fontsize=textsize,transform=sub.transAxes)
 
                     # legend
                     ll = plt.legend(frameon=frameon, ncol=1, bbox_to_anchor=(llxbbox,llybbox), loc='lower center',
@@ -598,14 +698,17 @@ if True:
                 print('Wrote: {}'.format(pdffile))
             elif (iouttype == 'png'):
                 print('Wrote: {}'.format(pngfile))
-    
+
+
     stop
+
+                
 
     #----------------------
     # plot trends per station
     # ----------------------
     if True: 
-        trends_str = ['trend_original', 'trend_hamed_rao', 'trend_yue_wang']
+        trends_str = ['trend_original', 'trend_hamed_rao', 'trend_hamed_rao_nanacf', 'trend_yue_wang']  # , 'trend_hamed_rao_detrend'
 
         stations_all = np.unique([x for xs in [ stations[nutrient_type] for nutrient_type in nutrient_types ] for x in xs ])
         for istation,station in enumerate(stations_all): #[0:100]:
@@ -804,10 +907,10 @@ if True:
 
             if (iouttype == 'pdf'):
                 # print('Plot PDF ', pdffile)
-                pdffile = os.path.join(outputpath,'trends','trend_concentrations_{}_lag={}.{}'.format(station,str(nlag),outtype))
+                pdffile = os.path.join(outputpath,'trends','trend_concentrations_{}_lag={}_maxnodata={}_alpha={}.{}'.format(station,str(nlag),str(max_years_no_data),str(alpha),outtype))
                 pdf_pages = PdfPages(pdffile)
             elif (iouttype == 'png'):
-                pngfile = os.path.join(outputpath,'trends','trend_concentrations_{}_lag={}.{}'.format(station,str(nlag),outtype))
+                pngfile = os.path.join(outputpath,'trends','trend_concentrations_{}_lag={}_maxnodata={}_alpha={}.{}'.format(station,str(nlag),str(max_years_no_data),str(alpha),outtype))
                 #print('Plot PNG ', pngfile)
             else:
                 print('Plot X')
@@ -837,7 +940,7 @@ if True:
                     xx = list(station_annual_mean[nutrient_type][station].keys())
                     yy = list(station_annual_mean[nutrient_type][station].values())
 
-                    if np.sum( np.isnan(list(station_annual_mean[nutrient_type][station].values())) )<3:  # at most 2 years with missing data
+                    if np.sum( np.isnan(list(station_annual_mean[nutrient_type][station].values())) )<=max_years_no_data:  # at most 2 years with missing data
                         sub.plot(xx, yy, marker=imarker, markersize=2.0,
                                  color=icolor, markerfacecolor=icolor, markeredgecolor=icolor,
                                  markeredgewidth=0.5, alpha=0.7, linewidth=lwidth, zorder = 400,
@@ -848,7 +951,7 @@ if True:
 
                         if station in list(trends[nutrient_type][itrend].keys()):
 
-                            if np.sum( np.isnan(list(station_annual_mean[nutrient_type][station].values())) )<3:  # at most 2 years with missing data
+                            if np.sum( np.isnan(list(station_annual_mean[nutrient_type][station].values())) )<=max_years_no_data:  # at most 2 years with missing data
                             
                                 txx = xx
                                 tyy = [ trends[nutrient_type][itrend][station]['slope'] * iyear + trends[nutrient_type][itrend][station]['intercept'] for iyear in range(len(xx)) ]
@@ -868,6 +971,10 @@ if True:
                                 if trends_str[itrend] == 'trend_original':
                                     lstyle = '-'
                                 elif trends_str[itrend] == 'trend_hamed_rao':
+                                    lstyle = '--'
+                                elif trends_str[itrend] == 'trend_hamed_rao_detrend':
+                                    lstyle = '--'
+                                elif trends_str[itrend] == 'trend_hamed_rao_nanacf':
                                     lstyle = '--'
                                 elif trends_str[itrend] == 'trend_yue_wang':
                                     lstyle = ':'
@@ -904,7 +1011,7 @@ if True:
 
                             if station in list(trends[nutrient_type][itrend].keys()):
 
-                                if np.sum( np.isnan(list(station_annual_mean[nutrient_type][station].values())) )<3:  # at most 2 years with missing data
+                                if np.sum( np.isnan(list(station_annual_mean[nutrient_type][station].values())) )<=max_years_no_data:  # at most 2 years with missing data
 
                                     xx = np.arange(len( trends[nutrient_type][itrend][station]['acf_1'] ))
                                     yy = trends[nutrient_type][itrend][station]['acf_1']
@@ -915,7 +1022,9 @@ if True:
                                     if itrend == 1:
                                         icolor = '0.3'
                                     elif itrend == 2:
-                                        icolor = '0.8'             
+                                        icolor = '0.6'
+                                    elif itrend == 3:
+                                        icolor = '0.9' 
                                     else:
                                         raise ValueError('Trend type {} not known!'.format(itrend))
 
