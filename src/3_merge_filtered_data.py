@@ -31,6 +31,15 @@
 # python 3_merge_filtered_data.py --nutrient_type 'total phosphorus'     --min_years_with_obs 0   --version=20250728
 # python 3_merge_filtered_data.py --nutrient_type 'dissolved phosphorus' --min_years_with_obs 0   --version=20250728
 
+# some variables only available since "20250910" since allowed filter types changed then
+# python 3_merge_filtered_data.py --nutrient_type 'nitrate'                     --min_years_with_obs 0   --version=20250910
+# python 3_merge_filtered_data.py --nutrient_type 'organic nitrogen'            --min_years_with_obs 0   --version=20250910
+# python 3_merge_filtered_data.py --nutrient_type 'total nitrogen'              --min_years_with_obs 0   --version=20250910
+# python 3_merge_filtered_data.py --nutrient_type 'total phosphorus'            --min_years_with_obs 0   --version=20250910
+# python 3_merge_filtered_data.py --nutrient_type 'orthophosphate'              --min_years_with_obs 0   --version=20250910
+# python 3_merge_filtered_data.py --nutrient_type 'soluble reactive phosphorus' --min_years_with_obs 0   --version=20250910
+
+
 
 # ----------------------------------------------
 # nutrient_type = 'nitrogen' - stations='all'
@@ -62,16 +71,17 @@ stations_to_process = ['04001000302', '04001302702', '04001304402', '04001305002
             '16018409302', '16018409602', '16018409902', '16018410202', '16018410302', '16018410602']
 stations_to_process='all'
 
-nutrient_types     = 'nitrogen,total phosphorus,dissolved phosphorus'  # list of nutrient types to process
+nutrient_types     = 'nitrate,total phosphorus,orthophosphate'  # list of nutrient types to process
 min_years_with_obs = 0              # stations only with at least this many years with data will be written to file (set to 0 to include all stations)
 version            = '20250728'     # version of filtered data; needs to be name of sub-folder in "data/step_2_filtered_data"
 version            = '20250809'
-version            = '20250810' 
+version            = '20250810'
+version            = '20250910'
 
 parser  = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter,
                                   description='''Merge filtered nutrient observations per variable (e.g., nitrate and nitrite) to combined nutrient observation (e.g., nitrogen).''')
 parser.add_argument('-n', '--nutrient_types', action='store', default=nutrient_types, dest='nutrient_types',
-                    help="Name of nutrient to be processes. Can be one of following or a comma-separated list of them: ['nitrogen', 'total phosphorus', 'dissolved phosphorus'].")
+                    help="Name of nutrient to be processes. Can be one of following or a comma-separated list of them: ['nitrogen', 'total phosphorus', 'orthophosphate'].")
 parser.add_argument('-m', '--min_years_with_obs', action='store', default=min_years_with_obs, dest='min_years_with_obs',
                     help="Minimum nunber of years with data (Default: 0")
 parser.add_argument('-v', '--version', action='store', default=version, dest='version',
@@ -107,28 +117,35 @@ if do_JSON:
 
     # select nutrient variables that will be needed/merged for a nutrient type
     for nutrient_type in nutrient_types:
-        if nutrient_type == 'nitrogen':
+        
+        # "Organic phosphorus",                                   # has no datapoints for filtered/unfiltered
+        # "Inorganic nitrogen (ammonia, nitrate and nitrite)",    # almost no datapoints
+        
+        if nutrient_type == 'nitrate':
             variables = [ #
-                      # "Inorganic nitrogen (ammonia, nitrate and nitrite)",    # our flowchart for "Nitrogen" does not use this
-                      # "Organic Nitrogen",                                     # our flowchart for "Nitrogen" does not use this
-                      # "Total Nitrogen, mixed forms",                          # our flowchart for "Nitrogen" does not use this
                       "Nitrite",                                      
                       "Inorganic nitrogen (nitrate and nitrite)",
                       "Nitrate",
                       ]
+        elif nutrient_type == 'organic nitrogen':
+            variables = [ #
+                      "Organic Nitrogen"
+                      ]
+        elif nutrient_type == 'total nitrogen':
+            variables = [ #
+                      "Total Nitrogen, mixed forms"
+                      ]
         elif nutrient_type == 'total phosphorus':
             variables = [ #
-                      # # "Organic phosphorus",                      # has no datapoints for filtered/unfiltered
-                      # "Soluble Reactive Phosphorus (SRP)",         # Nandita said not to use
-                      # "Orthophosphate",                            # Nandita said not to use
                       "Total Phosphorus, mixed forms"
                       ]
-        elif nutrient_type == 'dissolved phosphorus':
+        elif nutrient_type == 'orthophosphate':
             variables = [ #
-                      # # "Organic phosphorus",                      # has no datapoints for filtered/unfiltered
-                      # "Soluble Reactive Phosphorus (SRP)",         # Nandita said not to use
-                      "Orthophosphate",                              # Nandita said not to use
-                      # "Total Phosphorus, mixed forms"
+                      "Orthophosphate",                 
+                      ]
+        elif nutrient_type == 'soluble reactive phosphorus':
+            variables = [ #
+                      "Soluble Reactive Phosphorus (SRP)",
                       ]
         else:
             raise ValueError('Nutrient type not known.')
@@ -216,22 +233,48 @@ if do_JSON:
 
                     # collect all
                     for iidate,idate in enumerate(dates):
-                        if nutrient_type == 'nitrogen':
+                        if nutrient_type == 'nitrate':
                             use_this = False
-                            if variable == 'Inorganic nitrogen (nitrate and nitrite)' and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field","unfiltered"]:
+                            # there is a hierarchy for filter types:
+                            # filtered >> dissolved >> unfiltered
+                            if   variable == 'Inorganic nitrogen (nitrate and nitrite)' and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field"]:
                                 use_this = True
-                            if variable == 'Nitrite' and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field"]:
+                            elif variable == 'Inorganic nitrogen (nitrate and nitrite)' and filt[iidate].lower() in ["dissolved"]:
                                 use_this = True
-                            if variable == 'Nitrate' and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field"]:
+                            elif variable == 'Inorganic nitrogen (nitrate and nitrite)' and filt[iidate].lower() in ["unfiltered"]:
+                                use_this = True
+                            if   variable == 'Nitrite' and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field"]:
+                                use_this = True
+                            elif variable == 'Nitrite' and filt[iidate].lower() in ["dissolved"]:
+                                use_this = True
+                            elif variable == 'Nitrite' and filt[iidate].lower() in ["unfiltered"]:
+                                use_this = True
+                            if   variable == 'Nitrate' and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]:
+                                use_this = True
+                            elif variable == 'Nitrate' and filt[iidate].lower() in ["dissolved"]:
+                                use_this = True
+                            elif variable == 'Nitrate' and filt[iidate].lower() in ["unfiltered"]:
+                                use_this = True
+                        elif nutrient_type == 'organic nitrogen':
+                            use_this = False
+                            if variable == "Organic Nitrogen" and filt[iidate].lower() in ["unfiltered"]:
+                                use_this = True
+                        elif nutrient_type == 'total nitrogen':
+                            use_this = False
+                            if variable == "Total Nitrogen, mixed forms" and filt[iidate].lower() in ["unfiltered","total"]:
                                 use_this = True
                         elif nutrient_type == 'total phosphorus':
-                            if variable == 'Total Phosphorus, mixed forms':
+                            use_this = False
+                            if variable == 'Total Phosphorus, mixed forms' and filt[iidate].lower() in ["unfiltered","total"]:
                                 use_this = True
-                        elif nutrient_type == 'dissolved phosphorus':
-                            # if variable == 'Soluble Reactive Phosphorus (SRP)':
-                            #     use_this = True
-                            if variable == 'Orthophosphate':
-                                use_this = True   
+                        elif nutrient_type == 'orthophosphate':
+                            use_this = False
+                            if variable == 'Orthophosphate' and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field","dissolved"]:
+                                use_this = True  
+                        elif nutrient_type == 'soluble reactive phosphorus':
+                            use_this = False
+                            if variable == "Soluble Reactive Phosphorus (SRP)" and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field","dissolved"]:
+                                use_this = True
                         else:
                             raise ValueError('Nutrient type not known.')
 
@@ -251,8 +294,7 @@ if do_JSON:
                     # average in case there is multiple observations
                     dates = list(np.sort(list(data_obs[variable].keys())))
                     for iidate,idate in enumerate(dates):
-
-                        # we are assuming that these can be averaged
+                            
                         # data_obs[variable][idate] = np.mean(data_obs[variable][idate])
                         tmp_nobs += len(data_obs[variable][idate])
                         data_obs[variable][idate] = np.median(data_obs[variable][idate])
@@ -276,43 +318,63 @@ if do_JSON:
             data_obs_combined = { }
             for iidate,idate in enumerate(dates_all):
 
-                # see flowchart for nitrogen 
-                if nutrient_type == 'nitrogen':
+                # see flowcharts for variables here:
+                # - flowchart_v2_Phosphorus_model_variables.key
+                # - flowchart_v2_Nitrogen_model_variables.key
+                
+                if nutrient_type == 'nitrate':
 
                     ivals = { vv: data_obs[vv][idate] for vv in variables if idate in data_obs[vv].keys() }
 
                     if 'Inorganic nitrogen (nitrate and nitrite)' in ivals.keys():
-                        data_obs_combined[idate] = data_obs['Inorganic nitrogen (nitrate and nitrite)'][idate]  # is unfiltered or filtered
+                        data_obs_combined[idate] = data_obs['Inorganic nitrogen (nitrate and nitrite)'][idate]  # ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]
                     elif 'Nitrate' in ivals.keys():
                         if 'Nitrite' in ivals.keys():
-                            data_obs_combined[idate] = data_obs['Nitrate'][idate] + data_obs['Nitrite'][idate]   # is just filtered for both
+                            data_obs_combined[idate] = data_obs['Nitrate'][idate] + data_obs['Nitrite'][idate]  # ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]
                         else:
-                            data_obs_combined[idate] = data_obs['Nitrate'][idate]  # is just filtered
+                            data_obs_combined[idate] = data_obs['Nitrate'][idate]                               # ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]
                             if not(silent):
                                 print("Warning: Day {} has only Nitrate but no Nitrite. Only Nitrate value has been used.".format(idate))
                     else:
                         if not(silent):
                             print("Warning: Day {} has only Nitrite but no Nitrate. This date will be discarded.".format(idate))
+                            
+                elif nutrient_type == 'organic nitrogen':
 
+                    data_obs_combined[idate] = data_obs["Organic Nitrogen"][idate]                  # ["unfiltered"]
+                    
+                elif nutrient_type == 'total nitrogen':
+
+                    data_obs_combined[idate] = data_obs["Total Nitrogen, mixed forms"][idate]       # ["unfiltered","total"]
+                    
                 elif nutrient_type == 'total phosphorus':
                     
-                    data_obs_combined[idate] = data_obs['Total Phosphorus, mixed forms'][idate]
-
-                elif nutrient_type == 'dissolved phosphorus':
+                    data_obs_combined[idate] = data_obs['Total Phosphorus, mixed forms'][idate]     # ["unfiltered","total"]
                     
-                    # data_obs_combined[idate] = ( data_obs['Soluble Reactive Phosphorus (SRP)'][idate] + data_obs['Orthophosphate'][idate] ) / 2.
-                    data_obs_combined[idate] = data_obs['Orthophosphate'][idate]
+                elif nutrient_type == 'orthophosphate':
+
+                    data_obs_combined[idate] = data_obs['Orthophosphate'][idate]                    # ["filtered","filtered, lab","filtered, field","dissolved"]
+                    
+                elif nutrient_type == 'soluble reactive phosphorus':
+
+                    data_obs_combined[idate] = data_obs['Soluble Reactive Phosphorus (SRP)'][idate] # ["filtered","filtered, lab","filtered, field","dissolved"]
                     
                 else:
                     raise ValueError('Nutrient type not known.')
 
-            
-            if nutrient_type == 'nitrogen':
-                string_vars = "1-Inorganic_nitrogen_(nitrate_and_nitrite)_filtered_or_unfiltered__OR__2-sum_Nitrate_filtered_and_Nitrite_filtered__OR__3-only_Nitrate_filtered__in_mg/l"
+
+            if nutrient_type == 'nitrate':
+                string_vars = "1-Inorganic_nitrogen_(nitrate_and_nitrite)_filtered_or_unfiltered_or_dissolved__OR__2-sum_Nitrate_filtered_or_unfiltered_or_dissolved_and_Nitrite_filtered_or_unfiltered_or_dissolved__OR__3-only_Nitrate_filtered_or_unfiltered_or_dissolved__in_mg/l \n"
+            elif nutrient_type == 'organic nitrogen':
+                string_vars = "1-Organic_Nitrogen_unfiltered__in_mg/l \n"
+            elif nutrient_type == 'total nitrogen':
+                string_vars = "1-Total_Nitrogen,_mixed forms_unfiltered_or_total__in_mg/l \n"
             elif nutrient_type == 'total phosphorus':
-                string_vars = "1-Total_Phosphorus,_mixed forms_filtered_or_unfiltered__in_mg/l \n"
-            elif nutrient_type == 'dissolved phosphorus':
-                string_vars = "1-Orthophosphate_filtered_or_unfiltered__in_mg/l \n"
+                string_vars = "1-Total_Phosphorus,_mixed forms_unfiltered_or_total__in_mg/l \n"
+            elif nutrient_type == 'orthophosphate':
+                string_vars = "1-Orthophosphate_filtered_or_dissolved__in_mg/l \n"
+            elif nutrient_type == 'soluble reactive phosphorus':
+                string_vars = "1-Soluble_Reactive_Phosphorus_(SRP)_filtered_or_dissolved__in_mg/l \n"
             else:
                 raise ValueError('Nutrient type not known.')
 
