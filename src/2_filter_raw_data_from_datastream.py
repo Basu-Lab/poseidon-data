@@ -86,48 +86,52 @@ def data_unit_conversion(data):
                 data[idata]['ResultValue'] /= 1000.
                 data[idata]['ResultUnit'] = "mg/L"
             elif (data[idata]['ResultUnit'] == "umol/L"):
-                if (variable == "Orthophosphate") or (variable == "Soluble Reactive Phosphorus (SRP)"):
-                    data[idata]['ResultValue'] *= (94.971 / 1000.)    # 94.971 g/mol. (only Orthophosphate and SRP ??)
+                if (variable == "Orthophosphate") or (variable == "Soluble Reactive Phosphorus (SRP)") or (variable == "Total Phosphorus, mixed forms"):
+                    if data[idata]['MethodSpeciation'] == 'as PO4':
+                        data[idata]['ResultValue'] *= (94.971 / 1000.)    # 94.971 g/mol. as PO4
+                    elif data[idata]['MethodSpeciation'] == 'as P':
+                        data[idata]['ResultValue'] *= (30.97 / 1000.)     # 30.97  g/mol. as P
+                    elif data[idata]['MethodSpeciation'] == '':
+                        data[idata]['ResultValue'] = -9999.0              # is empty --> negative values will be filtered in filter #8
+                    else:
+                        raise ValueError('Not sure how to convert unit into mg/L for P variable.')
                     data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Total Phosphorus, mixed forms"):
-                    data[idata]['ResultValue'] *= (123.88 / 1000.)    # 123.88 g/mol. (Phosphorus)
+                elif (variable == "Total Nitrogen, mixed forms") or (variable == "Nitrite") or (variable == "Nitrate") or (variable == "Inorganic nitrogen (nitrate and nitrite)"):
+                    if data[idata]['MethodSpeciation'] == 'as NO2':
+                        data[idata]['ResultValue'] *= (46.005 / 1000.)     # 46.005  g/mol. as NO2
+                    elif data[idata]['MethodSpeciation'] == 'as NO3':
+                        data[idata]['ResultValue'] *= (62.004 / 1000.)     # 62.004  g/mol. as NO3
+                    elif data[idata]['MethodSpeciation'] == 'as N':
+                        data[idata]['ResultValue'] *= (14.0067 / 1000.)    # 14.0067 g/mol. as N
+                    elif data[idata]['MethodSpeciation'] == '':
+                        data[idata]['ResultValue'] = -9999.0               # is empty --> negative values will be filtered in filter #8
+                    else:
+                        raise ValueError('Not sure how to convert unit into mg/L for N variable. ResultUnit={}. MethodSpeciation={}'.format(data[idata]['ResultUnit'],data[idata]['MethodSpeciation']))
                     data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Total Nitrogen, mixed forms"):
-                    data[idata]['ResultValue'] *= (28.02 / 1000.)     # 28.02 g/mol. (Nitrogen??)
-                    data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Nitrite"):
-                    data[idata]['ResultValue'] *= (46.005 / 1000.)    # 46.005 g/mol. (Nitrite??)
-                    data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Nitrate"):
-                    data[idata]['ResultValue'] *= (62.004 / 1000.)    # 62.004 g/mol (Nitrate??)
-                    data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Inorganic nitrogen (nitrate and nitrite)"):
-                    # >>>>>>>>>>> DISCARD ???
-                    data[idata]['ResultValue'] *= ( 0.5*(46.005+62.004) / 1000.)     # (46.005 g/mol + 62.004 g/mol)/2. (Nitrite + Nitrate)/2.
-                    data[idata]['ResultUnit'] = "mg/L"
-                    discard = True
                 else:
                     raise ValueError("Unit {} observed for variable {}. Conversion not implemented.".format(data[idata]['ResultUnit'], variable))
             elif (data[idata]['ResultUnit'] == "mmol/L"):
-                discard = True
-                if (variable == "Orthophosphate") or (variable == "Soluble Reactive Phosphorus (SRP)"):
-                    data[idata]['ResultValue'] *= (94.971 / 1.)     # 94.971 g/mol. (only Orthophosphate and SRP ??)
+                if (variable == "Orthophosphate") or (variable == "Soluble Reactive Phosphorus (SRP)") or (variable == "Total Phosphorus, mixed forms"):
+                    if data[idata]['MethodSpeciation'] == 'as PO4':
+                        data[idata]['ResultValue'] *= (94.971 / 1000. / 1000.)    # 94.971 g/mol. as PO4
+                    elif data[idata]['MethodSpeciation'] == 'as P':
+                        data[idata]['ResultValue'] *= (30.97 / 1000. / 1000.)     # 30.97  g/mol. as P
+                    elif data[idata]['MethodSpeciation'] == '':
+                        data[idata]['ResultValue'] = -9999.0                      # is empty --> negative values will be filtered in filter #8
+                    else:
+                        raise ValueError('Not sure how to convert unit into mg/L for P variable. ResultUnit={}. MethodSpeciation={}'.format(data[idata]['ResultUnit'],data[idata]['MethodSpeciation']))
                     data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Total Phosphorus, mixed forms"):
-                    data[idata]['ResultValue'] *= (123.88 / 1.)     # 123.88 g/mol. (Phosphorus??)
-                    data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Total Nitrogen, mixed forms"):
-                    data[idata]['ResultValue'] *= (28.02 / 1.)      # 28.02 g/mol. (Nitrogen??)
-                    data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Nitrite"):
-                    data[idata]['ResultValue'] *= (46.005 / 1.)     # 46.005 g/mol (Nitrite??)
-                    data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Nitrate"):
-                    data[idata]['ResultValue'] *= (62.004 / 1.)     # 62.004 g/mol (Nitrate??)
-                    data[idata]['ResultUnit'] = "mg/L"
-                elif (variable == "Inorganic nitrogen (nitrate and nitrite)"):
-                    # >>>>>>>>>>> DISCARD ???
-                    data[idata]['ResultValue'] *= ( 0.5*(46.005+62.004) / 1.)     # (46.005 g/mol + 62.004 g/mol)/2. (Nitrite + Nitrate)/2.
+                elif (variable == "Total Nitrogen, mixed forms") or (variable == "Nitrite") or (variable == "Nitrate") or (variable == "Inorganic nitrogen (nitrate and nitrite)"):
+                    if data[idata]['MethodSpeciation'] == 'as NO2':
+                        data[idata]['ResultValue'] *= (46.005 / 1000. / 1000.)     # 46.005  g/mol. as NO2
+                    elif data[idata]['MethodSpeciation'] == 'as NO3':
+                        data[idata]['ResultValue'] *= (62.004 / 1000. / 1000.)     # 62.004  g/mol. as NO3
+                    elif data[idata]['MethodSpeciation'] == 'as N':
+                        data[idata]['ResultValue'] *= (14.0067 / 1000. / 1000.)    # 14.0067 g/mol. as N
+                    elif data[idata]['MethodSpeciation'] == '':
+                        data[idata]['ResultValue'] = -9999.0                       # is empty --> negative values will be filtered in filter #8
+                    else:
+                        raise ValueError('Not sure how to convert unit into mg/L for N variable.')
                     data[idata]['ResultUnit'] = "mg/L"
                 else:
                     raise ValueError("Unit {} observed for variable {}. Conversion not implemented.".format(data[idata]['ResultUnit'], variable))
@@ -169,16 +173,16 @@ def data_unify_speciation(data):
 variables = [ #
               #
               #                                           # MethodSpeciation
-              ## "Organic phosphorus",                    # as P                         # has no datapoints for filtered/unfiltered
-              "Soluble Reactive Phosphorus (SRP)",        # as P or PO4 * 0.326 = as P
-              "Orthophosphate",                           # as P or PO4 * 0.326 = as P
-              "Total Phosphorus, mixed forms",            # as P or PO4 * 0.326 = as P
-              #
-              "Inorganic nitrogen (ammonia, nitrate and nitrite)",   # as N
-              "Organic Nitrogen",                                    # as N
-              "Total Nitrogen, mixed forms",                         # as N
-              "Nitrite",                                             # as N or NO2 * 0.304 = as N
-              "Inorganic nitrogen (nitrate and nitrite)",            # as N
+              # ## "Organic phosphorus",                    # as P                         # has no datapoints for filtered/unfiltered
+              # "Soluble Reactive Phosphorus (SRP)",        # as P or PO4 * 0.326 = as P
+              # "Orthophosphate",                           # as P or PO4 * 0.326 = as P
+              # "Total Phosphorus, mixed forms",            # as P or PO4 * 0.326 = as P
+              # #
+              # #"Inorganic nitrogen (ammonia, nitrate and nitrite)",  # as N    ------> Nandita/Kim "dont do this one anymore" (Aug 25, 2025)
+              # "Organic Nitrogen",                                    # as N
+              # "Total Nitrogen, mixed forms",                         # as N
+              # "Nitrite",                                             # as N or NO2 * 0.304 = as N
+              "Inorganic nitrogen (nitrate and nitrite)",            # as N   
               "Nitrate",                                             # as N or NO3 * 0.225 = as N
               ]
 
@@ -191,24 +195,27 @@ ResultSampleFraction_types = [ #
                                "filtered, field",
                                "unfiltered",
                                #"non-filterable (particle)",
-                               #"dissolved",
+                               "dissolved",
                                #"unspecified",
-                               #"total",
+                               "total",
                                #"suspended"
                             ]
 
 ResultDetectionCondition_types = ['',
+                                  '(Recovered)',                                        # we are setting this --> ResultValue was originally 0.0  but now at detection limit value
                                   'Above Detection/Quantification Limit',
                                   'Below Detection/Quantification Limit',
+                                  'Below Detection/Quantification Limit (Recovered)',   # we are setting this --> they were originally below but now valid at detection limit value
                                   'Detected Not Quantified',
                                   'Not Detected',
                                   'Not Reported',
                                   'Unable to Measure',
+                                  'Present Below Quantification Limit',
                                   None]
 
-ResultUnit_types       = ["mg/L", "ug/L", "ug/m3", "ppm", "ppb"] # discard: None, 'None', "L", "mg/g", "mg/kg", "ug/g", "%", "umol/L", "mmol/L"
-ResultStatusID_notypes = ['preliminary', 'rejected']             # accept: None, 'accepted', 'final', 'validated'
-ResultValueType_types  = ['actual']                              # discard: 'blank corrected', 'calculated', 'control adjusted', 'estimated'
+ResultUnit_types       = ["mg/L", "ug/L", "ug/m3", "ppm", "ppb", "umol/L", "mmol/L"] # discard: None, 'None', "L", "mg/g", "mg/kg", "ug/g", "%"
+ResultStatusID_notypes = ['rejected']                                                # accept: None, 'accepted', 'final', 'validated', 'preliminary', 
+ResultValueType_types  = ['actual']                                                  # discard: 'blank corrected', 'calculated', 'control adjusted', 'estimated'
 MethodSpeciation_types = ['as N', 'as NO2', 'as NO3', 'as P', 'as PO4']
 
 # all
@@ -362,7 +369,6 @@ for variable in variables:
         count_stations_w_obs = 0
         count_filter_type = np.array([ 0 for jj in range(len(ResultSampleFraction_types)) ])
         count_detection_cond_type = np.array([ 0 for jj in range(len(ResultDetectionCondition_types)) ])
-        obs_detection_cond_below = []
 
         data_to_save = {'value': []}
         nfilters = 12
@@ -388,7 +394,7 @@ for variable in variables:
             # filter 1: filter entries needed that are none
             only_data_with_obs_istation1 = [ ii for ii in only_data_with_obs_istation0 if ( not(ii['ResultValue']            is None)  and
                                                                                             not(ii['ResultValue']           == 'None') and
-                                                                                            not(ii['ResultValue']           == '')     and  # there are lots that are '' (mostly because BelowDetectionLimit)
+                                                                                            #not(ii['ResultValue']           == '')     and  # there are lots that are '' (mostly because BelowDetectionLimit)
                                                                                             not(ii['ResultUnit']             is None)  and
                                                                                             not(ii['ResultUnit']            == 'None') and
                                                                                             not(ii['ResultSampleFraction']   is None)  and  # there are lots with None
@@ -399,21 +405,65 @@ for variable in variables:
             nfilter_vals[ifilter] += len(only_data_with_obs_istation1)
             #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
 
-            # filter 2: make sure ResultDetectionCondition is set to None
-
-            # just count for stats:
+            # filter 2: make sure ResultDetectionCondition is set to None or if set to BelowDetectionLimit use DetectionLimit to set Value and set ResultValues that are 0.0 to DetectionLimit
             for ii in only_data_with_obs_istation1:
-                count_detection_cond_type[ResultDetectionCondition_types.index(ii['ResultDetectionCondition'])] += 1
+                
                 if ii['ResultDetectionCondition'] == 'Below Detection/Quantification Limit':
-                    if (ii['ResultValue'] == ''):
-                        obs_detection_cond_below.append(np.nan)  # can be empty, units not converted, not in 'as P' or 'as N'
-                    else:
-                        obs_detection_cond_below.append(float(ii['ResultValue']))  # can be empty, units not converted, not in 'as P' or 'as N'
+
+                    if ( (ii['ResultDetectionQuantitationLimitMeasure'] != '') and
+                         (ii['ResultDetectionQuantitationLimitUnit']    != '') and
+                         not(ii['ResultDetectionQuantitationLimitMeasure'] is None) and
+                         not(ii['ResultDetectionQuantitationLimitUnit']    is None) ):
+                        
+                        # get detection limit
+                        limit = ii['ResultDetectionQuantitationLimitMeasure']
+
+                        # get detection limit unit
+                        unit = ii['ResultDetectionQuantitationLimitUnit']
+
+                        # set 'ResultValue' to detection limit
+                        ii['ResultValue'] = float(limit)
+
+                        # set 'ResultUnit' to detection limit
+                        ii['ResultUnit'] = unit
+
+                        # note that these are recovered from BelowDetectionLimit
+                        ii['ResultDetectionCondition'] = 'Below Detection/Quantification Limit (Recovered)'
+
+                if ii['ResultValue'] != '':
+                    if float(ii['ResultValue']) == 0.0:
+
+                        if ( (ii['ResultDetectionQuantitationLimitMeasure'] != '') and
+                             (ii['ResultDetectionQuantitationLimitUnit']    != '') and
+                             not(ii['ResultDetectionQuantitationLimitMeasure'] is None) and
+                             not(ii['ResultDetectionQuantitationLimitUnit']    is None) ):
+                            
+                            # get detection limit
+                            limit = ii['ResultDetectionQuantitationLimitMeasure']
+
+                            # get detection limit unit
+                            unit = ii['ResultDetectionQuantitationLimitUnit']
+
+                            # set 'ResultValue' to detection limit
+                            ii['ResultValue'] = float(limit)
+
+                            # set 'ResultUnit' to detection limit
+                            ii['ResultUnit'] = unit
+
+                            # note that these are recovered from BelowDetectionLimit
+                            ii['ResultDetectionCondition'] = '(Recovered)'
+
+                count_detection_cond_type[ResultDetectionCondition_types.index(ii['ResultDetectionCondition'])] += 1
             
             if source == 'offline':
-                only_data_with_obs_istation2 = [ ii for ii in only_data_with_obs_istation1 if ( (ii['ResultDetectionCondition']  is None) or (ii['ResultDetectionCondition']  == '') ) ]
+                only_data_with_obs_istation2 = [ ii for ii in only_data_with_obs_istation1 if ( (ii['ResultDetectionCondition']  is None) or
+                                                                                                (ii['ResultDetectionCondition'] == '(Recovered)') or
+                                                                                                (ii['ResultDetectionCondition'] == 'Below Detection/Quantification Limit (Recovered)') or
+                                                                                                (ii['ResultDetectionCondition']  == '') ) ]
             else:
-                only_data_with_obs_istation2 = [ ii for ii in only_data_with_obs_istation1 if ( (ii['ResultDetectionCondition']  is None) ) ]
+                only_data_with_obs_istation2 = [ ii for ii in only_data_with_obs_istation1 if ( (ii['ResultDetectionCondition']  is None) or
+                                                                                                (ii['ResultDetectionCondition'] == '(Recovered)') or
+                                                                                                (ii['ResultDetectionCondition'] == 'Below Detection/Quantification Limit (Recovered)') ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation2)
             #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
@@ -451,6 +501,12 @@ for variable in variables:
             only_data_with_obs_istation7 = only_data_with_obs_istation7_tmp
 
             # filter 8: make sure ResultValue is > 0.0
+            
+            # for ii in only_data_with_obs_istation7:
+            #     if (float(ii['ResultValue']) <= 0.0):
+            #         print("    >>> Detected observation less equal zero: ID={} value={}".format(ii['Id'],ii['ResultValue']))
+            #         #stop
+                    
             if source == 'offline':
                 only_data_with_obs_istation8 = [ ii for ii in only_data_with_obs_istation7 if ( (float(ii['ResultValue']) > 0.0) ) ]
             else:
@@ -546,7 +602,7 @@ for variable in variables:
         # filter 11: make sure ResultValue is < mean + 6*std-dev (mean, std-dev derived for all datapoints)
         # --> applied only at the end because mean/stddev calculation needs all data
         # (a) get mean and stddev of all observations
-        max_data_thresh = 100.0
+        max_data_thresh = 10000000000000.0  # used to be 100.0
         if (variable == 'Total Phosphorus, mixed forms') or (variable == 'Orthophosphate') or (variable == 'Soluble Reactive Phosphorus (SRP)'):
             data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations'] if float(iobs['ResultValue']) < max_data_thresh ] for station in data_to_save['value'] ]
             data_tmp_all = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
@@ -568,6 +624,10 @@ for variable in variables:
         sig = np.std(data_tmp)
         sig_to_apply = 6
 
+        med = np.mean(data_tmp)
+        iqr = np.percentile(data_tmp,75)-np.percentile(data_tmp,25)
+        iqr_to_apply = 6
+
         if count_stations_w_obs > 0:
             print("All observations:")
             print("   Mean:   {:.4f}".format(np.mean(data_tmp)))
@@ -582,6 +642,19 @@ for variable in variables:
                 print("   number of datapoints larger than mean + {:2d}*stddev:    {:5d}  ({:6.4f}% of datapoints)  {}".format(istddev,ndata,ndata/len(data_tmp)*100.,extra_str))
             print('   Note: (datapoints that are larger than max_threshold need to be added to these numbers)')
 
+            print("All observations:")
+            print("   Median:   {:.4f}".format(np.median(data_tmp)))
+            print("   IQR:      {:.4f}".format(iqr))
+            print("   Max:      {:.4f}".format(np.max(data_tmp)))
+            for iiqr in [1,2,3,4,5,6,7,8,9,10,20,30,50]:
+                ndata = np.sum(data_tmp>(med+iiqr*iqr))
+                if (iiqr == iqr_to_apply):
+                    extra_str = ' <<< this one is used/applied'
+                else:
+                    extra_str = ''
+                print("   number of datapoints larger than median + {:2d}*IQR:    {:5d}  ({:6.4f}% of datapoints)  {}".format(iiqr,ndata,ndata/len(data_tmp)*100.,extra_str))
+            print('   Note: (datapoints that are larger than max_threshold need to be added to these numbers)')
+
         count_stations_w_obs = 0
         count_filter_type = np.array([ 0 for jj in range(len(ResultSampleFraction_types)) ])
         nfilter_vals[11] = 0
@@ -591,7 +664,8 @@ for variable in variables:
 
             tmp = []
             for iobs in station['observations']:
-                if (float(iobs['ResultValue']) < mu+sig_to_apply*sig):
+                #if (float(iobs['ResultValue']) < mu+sig_to_apply*sig):
+                if (float(iobs['ResultValue']) < med+iqr_to_apply*iqr):
                     tmp.append(iobs)
             if len(tmp) > 0:
                 station['observations'] = tmp
@@ -611,22 +685,20 @@ for variable in variables:
         print("Before filtering for ResultDetectionCondition (filter 2) types are:")
         for iii,ii in enumerate(ResultDetectionCondition_types):
             if ResultDetectionCondition_types[iii] is None:
-                print("   {:40s}: {:8d}".format('None',count_detection_cond_type[iii]))
+                print("   {:50s}: {:8d}".format('None',count_detection_cond_type[iii]))
             elif ResultDetectionCondition_types[iii] == '':
-                print("   {:40s}: {:8d}".format('[blank]',count_detection_cond_type[iii]))
+                print("   {:50s}: {:8d}".format('[blank]',count_detection_cond_type[iii]))
             else:
-                print("   {:40s}: {:8d}".format(ResultDetectionCondition_types[iii],count_detection_cond_type[iii]))
-        print("   {:40s}: {:8d}".format("TOTAL",np.sum(count_detection_cond_type)))
+                print("   {:50s}: {:8d}".format(ResultDetectionCondition_types[iii],count_detection_cond_type[iii]))
+        print("   {:50s}: {:8d}".format("TOTAL",np.sum(count_detection_cond_type)))
         if np.sum(count_detection_cond_type) != nfilter_vals[1]:
             raise ValueError('Missing some ResultDetectionCondition')
-        if np.any(~np.isnan(obs_detection_cond_below)):
-            print('Are there any actual result values under category "Below Detection Limit"? -- YES')
-        else:
-            print('Are there any actual result values under category "Below Detection Limit"? -- NO')
 
         with open(filename, 'w', encoding='utf-8') as ff:
             json.dump(data_to_save2, ff, ensure_ascii=False, indent=4)
         print("Wrote data to: {}".format(filename))
+
+        
 
 
 
