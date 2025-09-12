@@ -227,9 +227,10 @@ if do_JSON:
 
                     # get all dates for that station's observations
                     nobs  = len(data[variable]['value'][idx_station]['observations'])
-                    dates = [ data[variable]['value'][idx_station]['observations'][jj]['ActivityStartDate']    for jj in range(nobs) ]
-                    obs   = [ data[variable]['value'][idx_station]['observations'][jj]['ResultValue']          for jj in range(nobs) ]
-                    filt  = [ data[variable]['value'][idx_station]['observations'][jj]['ResultSampleFraction'] for jj in range(nobs) ]
+                    dates = [ data[variable]['value'][idx_station]['observations'][jj]['ActivityStartDate']        for jj in range(nobs) ]
+                    obs   = [ data[variable]['value'][idx_station]['observations'][jj]['ResultValue']              for jj in range(nobs) ]
+                    filt  = [ data[variable]['value'][idx_station]['observations'][jj]['ResultSampleFraction']     for jj in range(nobs) ]
+                    limit = [ data[variable]['value'][idx_station]['observations'][jj]['ResultDetectionCondition'] for jj in range(nobs) ]
 
                     # collect all
                     for iidate,idate in enumerate(dates):
@@ -280,10 +281,16 @@ if do_JSON:
 
                         if use_this:
                             
-                            if idate in data_obs[variable].keys():
-                                data_obs[variable][idate].append(obs[iidate])
+                            if limit[iidate] in ["Below Detection/Quantification Limit (Recovered)",   # value was empty but detection limit was given --> value was replaced w/ detection limit
+                                                 "Below Detection/Quantification Limit",               # value was specified and detection limit was given --> nothing was chnaged for value but WRTDS may want to know
+                                                 "(Recovered)"]:                                       # value was zero and detection limit was given --> value was replaced w/ detection limit
+                                remark = '<'
                             else:
-                                data_obs[variable][idate] = [obs[iidate]]
+                                remark = ''
+                            if idate in data_obs[variable].keys():
+                                data_obs[variable][idate].append({'val':obs[iidate],'remark':remark})
+                            else:
+                                data_obs[variable][idate] = [{'val':obs[iidate],'remark':remark}]
 
                     # just to be on the safe side; because they got filtered and cant be used anymore
                     del nobs
@@ -297,7 +304,10 @@ if do_JSON:
                             
                         # data_obs[variable][idate] = np.mean(data_obs[variable][idate])
                         tmp_nobs += len(data_obs[variable][idate])
-                        data_obs[variable][idate] = np.median(data_obs[variable][idate])
+                        vals = [ii['val']    for ii in data_obs[variable][idate]]
+                        rems = [ii['remark'] for ii in data_obs[variable][idate]]
+                        idx = np.argmin(np.abs(np.array(vals)-np.median(vals)))
+                        data_obs[variable][idate] = {'val':np.median(vals),'remark':rems[idx]}
                     
                     # just collect all unique dates across all variables
                     dates_all.append(list(dates))
@@ -330,9 +340,14 @@ if do_JSON:
                         data_obs_combined[idate] = data_obs['Inorganic nitrogen (nitrate and nitrite)'][idate]  # ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]
                     elif 'Nitrate' in ivals.keys():
                         if 'Nitrite' in ivals.keys():
-                            data_obs_combined[idate] = data_obs['Nitrate'][idate] + data_obs['Nitrite'][idate]  # ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]
+                            if (data_obs['Nitrate'][idate]['remark'] == '<') or (data_obs['Nitrite'][idate]['remark'] == '<'):
+                                # if either Nitrate or Nitrite was below detection limit --> result will also be labeled as below detection limit
+                                remark = '<'
+                            data_obs_combined[idate] = {'val':data_obs['Nitrate'][idate]['val'] + data_obs['Nitrite'][idate]['val'],
+                                                        'remark':remark}                                         # ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]
                         else:
-                            data_obs_combined[idate] = data_obs['Nitrate'][idate]                               # ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]
+                            data_obs_combined[idate] = {'val':data_obs['Nitrate'][idate]['val'],
+                                                        'remark':data_obs['Nitrate'][idate]['remark']}           # ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]
                             if not(silent):
                                 print("Warning: Day {} has only Nitrate but no Nitrite. Only Nitrate value has been used.".format(idate))
                     else:
@@ -396,7 +411,7 @@ if do_JSON:
                         json_all_stations[station] = { 'nutrient_type': nutrient_type,
                                                        'lat': station_lat,
                                                        'lon': station_lon,
-                                                       'data_obs_median': np.median([ data_obs_combined[ii] for ii in data_obs_combined]),
+                                                       'data_obs_median': np.median([ data_obs_combined[ii]['val'] for ii in data_obs_combined]),
                                                        'data_obs': data_obs_combined }
             else:
                 if not(silent):
