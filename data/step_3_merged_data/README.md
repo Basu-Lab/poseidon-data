@@ -7,3 +7,8 @@ python 3_merge_filtered_data.py --nutrient_type 'nitrogen,total phosphorus,disso
 ```
 
 
+20250729 -- initial version when we moved to GitHub
+20250810 -- remove 2018 data period limit (?)
+20250813 -- merge data pull from 20240117 and 20250808
+20250910 -- redoing flowchart for handling nitrate, TN (new), TP, and Orthophosphate
+20250911 -- including data points below detection limit
