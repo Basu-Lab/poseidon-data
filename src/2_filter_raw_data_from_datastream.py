@@ -43,7 +43,8 @@ subfolderpath = os.path.join('..','data','step_2_filtered_data',subfoldername)
 
 if not(os.path.exists(subfolderpath)):
     os.mkdir(subfolderpath)
-
+if not(os.path.exists(os.path.join(subfolderpath,'figures'))):
+    os.mkdir(os.path.join(subfolderpath,'figures'))
 
 
 # -----------------------
@@ -59,6 +60,7 @@ import numpy as np
 from pathlib import Path
 import csv
 import pandas as pd
+import re
 
 # to create plots
 import matplotlib as mpl
@@ -178,6 +180,54 @@ def data_unify_speciation(data,ignore_unknown=False):
 
     return data
 
+def get_only_data_with_obs(variable, subfoldername, version_offline):
+
+    filename = os.path.join('..','data','step_2_filtered_data',subfoldername,variable.replace(',','').replace(' ','_')+"_tmp.json")
+    if not(os.path.exists(filename)): #True: #
+
+        if source == 'offline':
+
+            data = {}
+            for version_offline in versions_offline:
+
+                # read csv file to a list of dictionaries
+                filename_in = os.path.join('..','data','step_1_offline_data',version_offline,'Observations_for_variable_'+variable.replace(' ','_')+'.csv')
+            
+                if Path(filename_in).exists():
+                    with open(filename_in, 'r') as ff:
+                        csv_reader = csv.DictReader(ff)
+                        #data = [row for row in csv_reader]   # this does not handle awkward duplicate entries
+                        #data = {row['Id']: row for row in csv_reader} # this avoid duplicates (by 'Id') --> uses last entry
+                        for row in csv_reader:
+                            if not(row['Id'] in data.keys()):
+                                data[row['Id']] = row
+                            #else:
+                            #    print('WARNING: duplicate observation found. Id: {}'.format(row['Id']))
+                else:
+                    raise ValueError('File {} not found.'.format(filename_in))
+                    
+            data_rec = { 'value': [ data[ii] for ii in data ] }
+
+        else:
+            raise ValueError('Source type not implemented. Needs to be one of ["download", "offline"]')
+
+        ndata = len(data_rec['value'])
+        only_data_with_obs = data_rec['value']
+
+        with open(filename, 'w', encoding='utf-8') as ff:
+            json.dump(only_data_with_obs, ff, ensure_ascii=False, indent=4)
+        print("Wrote data to: {}".format(filename))
+
+    else: 
+
+        print("Read data from: {}".format(filename))
+        with open(filename, 'r', encoding='utf-8') as ff:
+            only_data_with_obs = json.load(ff)
+
+    return only_data_with_obs
+
+    
+
 # see all variables in tab "CharacteristicName LOOKUP" in Excel file "DataStream Upload Template 2.8.xlsb"
 # https://datastreamorg.sharepoint.com/:x:/s/Datastream/EXSHilAnGzxBguetm0SYBFMBi09Gj6knQNjlkx5LZfG8rA
 variables = [ #
@@ -188,7 +238,7 @@ variables = [ #
               "Orthophosphate",                           # as P or PO4 * 0.326 = as P
               "Total Phosphorus, mixed forms",            # as P or PO4 * 0.326 = as P
               #
-              "Inorganic nitrogen (ammonia, nitrate and nitrite)",  # as N    ------> Nandita/Kim "dont do this one anymore" (Aug 25, 2025)
+              #"Inorganic nitrogen (ammonia, nitrate and nitrite)",  # as N    ------> Nandita/Kim "dont do this one anymore" (Aug 25, 2025)
               "Organic Nitrogen",                                    # as N
               "Total Nitrogen, mixed forms",                         # as N
               "Nitrite",                                             # as N or NO2 * 0.304 = as N
@@ -212,10 +262,12 @@ ResultSampleFraction_types = [ #
                             ]
 
 ResultDetectionCondition_types = ['',
-                                  '(Recovered)',                                        # we are setting this --> ResultValue was originally 0.0  but now at detection limit value
+                                  '(Recovered)',                                                      # we are setting this --> ResultValue was originally 0.0  but now at detection limit value
                                   'Above Detection/Quantification Limit',
                                   'Below Detection/Quantification Limit',
-                                  'Below Detection/Quantification Limit (Recovered)',   # we are setting this --> they were originally below but now valid at detection limit value
+                                  'Below Detection/Quantification Limit (Recovered)',                 # we are setting this --> they were originally below but now valid at detection limit value
+                                  'Zero value set to median detection limit this method (Recovered)', # we are setting this --> value was zero and no detection limit given --> median of detection limits of this methods was used
+                                  'Zero value set to median detection limit all methods (Recovered)', # we are setting this --> value was zero and no det. limit and det. method was given --> median of det. limits of all methods for thsi variable was used
                                   'Detected Not Quantified',
                                   'Not Detected',
                                   'Not Reported',
@@ -248,6 +300,11 @@ daterange_end   = '2018-12-31'
 daterange_end   = '2025-12-31'
 
 DOI = []
+
+# -----------------------------------------
+# start with filtering here
+# -----------------------------------------
+
 
 for variable in variables:
 
@@ -309,225 +366,121 @@ for variable in variables:
         if (MonitoringLocationType_count[ii] > 0):
             print("   {:20s}: {:6d} ({:3.1f}%)".format(MonitoringLocationType_types_all[ii],MonitoringLocationType_count[ii],MonitoringLocationType_count[ii]/np.sum(MonitoringLocationType_count)*100.))
 
-    #stop
-    # continue
-
     # -------------------------------
     # get observations
     # -------------------------------
+    only_data_with_obs = get_only_data_with_obs(variable, subfoldername, version_offline)
 
-    filename = os.path.join('..','data','step_2_filtered_data',subfoldername,variable.replace(',','').replace(' ','_')+"_tmp.json")
-    if True: #not(os.path.exists(filename)):
+    # -------------------------------
+    # get detection limits for this variable
+    # -------------------------------
+    csvfile = os.path.join('..','data','step_2_filtered_data',subfoldername,'figures','detection_limit_info_{}.csv'.format(variable.replace(',','').replace(' ','_')))
+    lookup_detection_limit_variable_all_obs = pd.read_csv(csvfile)
 
-        if source == 'offline':
+    # get all methods
+    methods = lookup_detection_limit_variable_all_obs["ResultAnalyticalMethodName"].unique().tolist()   # dropna().
 
-            data = {}
-            for version_offline in versions_offline:
+    # get all speciations
+    speciations = lookup_detection_limit_variable_all_obs["MethodSpeciation"].unique().tolist()  # .dropna()
 
-                # read csv file to a list of dictionaries
-                filename_in = os.path.join('..','data','step_1_offline_data',version_offline,'Observations_for_variable_'+variable.replace(' ','_')+'.csv')
-            
-                if Path(filename_in).exists():
-                    with open(filename_in, 'r') as ff:
-                        csv_reader = csv.DictReader(ff)
-                        #data = [row for row in csv_reader]   # this does not handle awkward duplicate entries
-                        #data = {row['Id']: row for row in csv_reader} # this avoid duplicates (by 'Id') --> uses last entry
-                        for row in csv_reader:
-                            if not(row['Id'] in data.keys()):
-                                data[row['Id']] = row
-                            #else:
-                            #    print('WARNING: duplicate observation found. Id: {}'.format(row['Id']))
-                else:
-                    raise ValueError('File {} not found.'.format(filename_in))
-                    
-            data_rec = { 'value': [ data[ii] for ii in data ] }
+    # group by both variable, method, speciation
+    #        -------------------------------------------------------------------------------------------------------------------------
+    #                                    variable                         ResultAnalyticalMethodName MethodSpeciation   median  count
+    #        0  Soluble Reactive Phosphorus (SRP)                                          Anions IC             as P  0.01000    141
+    #        1  Soluble Reactive Phosphorus (SRP)  Environment Canada Protocol (1979) Analytical ...   as Unspecified  0.00020      3
+    #        2  Soluble Reactive Phosphorus (SRP)  Historical method not provided, but based on l...             as P  0.00567    390
+    #        3  Soluble Reactive Phosphorus (SRP)                                             NUTR_L             as P  0.00400   8773
+    #        4  Soluble Reactive Phosphorus (SRP)               Persulfate digestion and colorimetry             as P  0.00100     75
+    #        5  Soluble Reactive Phosphorus (SRP)                Phosphorus, Total Reactive in Water             as P  0.00100     88
+    #        6  Soluble Reactive Phosphorus (SRP)  The soluble reactive phosphorous concentration...             as P  0.00020     42
+    #        -------------------------------------------------------------------------------------------------------------------------
+    lookup_detection_limit_variable_median_per_method_and_speciation = (
+        lookup_detection_limit_variable_all_obs.groupby(["variable", "ResultAnalyticalMethodName", "MethodSpeciation"])["ResultValue"]
+          .agg(median="median", count="count")  # calculate median and number of values
+          .reset_index()  # turn index into columns
+    )
+    # sort by method and then speciation 
+    lookup_detection_limit_variable_median_per_method_and_speciation = lookup_detection_limit_variable_median_per_method_and_speciation.sort_values(
+        by=["variable", "ResultAnalyticalMethodName", "MethodSpeciation"]
+    ).reset_index(drop=True)
 
-        else:
-            raise ValueError('Source type not implemented. Needs to be one of ["download", "offline"]')
 
-        ndata = len(data_rec['value'])
-        only_data_with_obs = data_rec['value']
-
-        with open(filename, 'w', encoding='utf-8') as ff:
-            json.dump(only_data_with_obs, ff, ensure_ascii=False, indent=4)
-        print("Wrote data to: {}".format(filename))
-
-    else: 
-
-        print("Read data from: {}".format(filename))
-        with open(filename, 'r', encoding='utf-8') as ff:
-            only_data_with_obs = json.load(ff)
-
-    # ------------------
-    # get some details about detection methods and limits
-    # ------------------
-
-    df = pd.DataFrame([ [ii['ResultAnalyticalMethodName'],ii['ResultDetectionQuantitationLimitMeasure'],ii['ResultDetectionQuantitationLimitUnit'],ii['MethodSpeciation']]
-                            for ii in only_data_with_obs if not( #ii['ResultDetectionQuantitationLimitUnit']=='' and
-                                                                 ii['ResultDetectionQuantitationLimitMeasure']=='') ],
-                          columns=['ResultAnalyticalMethodName','ResultDetectionQuantitationLimitMeasure','ResultDetectionQuantitationLimitUnit','MethodSpeciation']
-                          ).sort_values(by='ResultAnalyticalMethodName').reset_index(drop=True)
-
+    # group by both variable, speciation
+    #        --------------------------------------------------------------------
+    #                                    variable MethodSpeciation  median  count
+    #        0  Soluble Reactive Phosphorus (SRP)             as P  0.0020  11059
+    #        1  Soluble Reactive Phosphorus (SRP)   as Unspecified  0.0002      3
+    #        --------------------------------------------------------------------
+    #
+    # --> sum of counts differ compared to above due to group-by does ignore NaNs
+    # 
+    lookup_detection_limit_variable_median_per_speciation = (
+        lookup_detection_limit_variable_all_obs.groupby(["variable", "MethodSpeciation"])["ResultValue"]
+          .agg(median="median", count="count")  # calculate median and number of values
+          .reset_index()  # turn index into columns
+    )
+    # sort by method and then speciation 
+    lookup_detection_limit_variable_median_per_speciation = lookup_detection_limit_variable_median_per_speciation.sort_values(
+        by=["variable", "MethodSpeciation"]
+    ).reset_index(drop=True)
     
-    # # save to CSV
-    # filename = 'detection_limit_info_{}.csv'.format(variable.replace(',','').replace(' ','_')) 
-    # df.to_csv(filename, index=False)  # index=False avoids writing the row numbers
-    # print("Wrote: {}".format(filename))
 
-    # methods
-    methods  = np.unique(df['ResultAnalyticalMethodName'])
+    # # ------------------
+    # # How do we handle cases where no detection limit is specified [from context: cases where value is 0.0 but no detection limit specified]?
+    # # (A) Do these stations with no detection limit value have a tag for what method was used?
+    # # (B) Also if the particular data doesnt have that [method] tag, is it possible that other datapoints for that station have that [method] tag?
+    # # ------------------
 
-    # create plot per method
-    data_quant_limit = {}
-    for method in methods:
+    # print('')
+    # print('Datastream variable: {}'.format(variable))
+    # print('')
 
-        df_select = df[df['ResultAnalyticalMethodName']==method]
+    # # all datapoints where ResultValue == 0.0
+    # df = pd.DataFrame([ [ii['LocationId'],ii['ResultAnalyticalMethodName'],ii['ResultDetectionQuantitationLimitMeasure'],ii['ResultDetectionQuantitationLimitUnit'],ii['MethodSpeciation']]
+    #                         #for ii in only_data_with_obs if (not(ii['ResultValue'] == '') and (float(ii['ResultValue'])==0.0)) ],
+    #                         for ii in only_data_with_obs if (not(ii['ResultValue'] == '') and (float(ii['ResultValue'])<=0.0)) ],
+    #                       columns=['LocationId','ResultAnalyticalMethodName','ResultDetectionQuantitationLimitMeasure','ResultDetectionQuantitationLimitUnit','MethodSpeciation']
+    #                       ).sort_values(by='ResultAnalyticalMethodName').reset_index(drop=True)
+    # print('Number of observations with ResultValue <= 0.0:                          {} (of {} observations)'.format(len(df),len(only_data_with_obs)))
 
-        # standardize such that unit conversion and speciation conversion can happen
-        df_select = df_select.rename(columns = {
-            'ResultDetectionQuantitationLimitMeasure':'ResultValue',
-            'ResultDetectionQuantitationLimitUnit': 'ResultUnit',
-            'MethodSpeciation': 'MethodSpeciation'
-                            }
-                 )
-        # filter only allowed units
-        df_select = df_select[df_select['ResultUnit'].isin(ResultUnit_types)]
+    # # filter ones with no 'ResultDetectionQuantitationLimitMeasure' --> answer (A)
+    # df2 = df[ df['ResultDetectionQuantitationLimitMeasure'] == '' ]
+    # print('Number of observations with ResultValue <= 0.0 and DetectionLimit == "": {} (of {} observations)'.format(len(df2),len(only_data_with_obs)))
+    # print('')
+    # print('---------------------------------------------------------------------------------------------------')
+    # print('Answer A: Do these stations with no detection limit value have a tag for what method was used?')
+    # print('---------------------------------------------------------------------------------------------------')
+    # print('They have these "ResultAnalyticalMethodName":\n{}'.format(df2["ResultAnalyticalMethodName"].value_counts().reset_index(name="count")))
 
-        # make this list of dictionaries
-        df_select = df_select.to_dict(orient='records')
+    # # see for how many datapoints there are methods specified at same location --> answer (B)
+    # # condition: both columns empty ("")
+    # mask = (
+    #     (df2["ResultDetectionQuantitationLimitMeasure"] == "") &
+    #     (df2["ResultAnalyticalMethodName"] == "")
+    # )
 
-        # convert units
-        df_select = data_unit_conversion(df_select)
+    # # get all location IDs in df2 that match the condition
+    # locs_with_empty = df2.loc[mask, "LocationId"].unique()
 
-        # convert speciation
-        df_select = data_unify_speciation(df_select,ignore_unknown=True)
+    # # now check in full df where method name is specified (not empty)
+    # locs_with_specified = df.loc[df["ResultAnalyticalMethodName"] != "", "LocationId"].unique()
 
-        # save to plot
-        data_quant_limit[method] = df_select
+    # # intersection → locations that have empty entries in df2 but also specified entries in df
+    # result_locs = set(locs_with_empty).intersection(locs_with_specified)
 
-    # plot settings
-    textsize    = 14          # standard text size
-    msize       = 5           # marker size
-    lwidth      = 1.5         # linewidth
-    alwidth     = 1.0         # axis line width
-    dpi         = 100         # dpi=100 --> filesize 220kB, dpi=600 --> filesize 1.8MB
-    ifig        = 0           # initialize counter
-    transparent = False
-    bbox_inches = 'tight'
-    pad_inches  = 0.035
-    #mpl.use('Agg') # set directly after import matplotlib
-    mpl.rc('figure', figsize=(8.27,11.69)) # a4 portrait
-    mpl.rc('font',**{'family':'sans-serif','sans-serif':['Helvetica']})
-    mpl.rc('text.latex') #, unicode=True)
-    mpl.rc('savefig', dpi=dpi, format='png')
-    mpl.rc('font', size=textsize)
-    mpl.rc('lines', linewidth=lwidth, color='black')
-    mpl.rc('axes', linewidth=alwidth, labelcolor='black')
-    mpl.rc('path', simplify=False) # do not remove
-    mpl.rcParams['axes.formatter.use_locale'] = True
+    # # if you want the df2 subset for those locations:
+    # df3 = df2[df2["LocationId"].isin(result_locs) & mask]
 
-    colors = [
-        '#ffffff', #   0.00           - white
-        '#98cbfe', #   0.10 -    0.50 - light blue
-        '#0098fe', #   0.50 -    1.00 - medium blue
-        '#222cff', #   1.00 -    2.50 - dark blue
-        '#00fe65', #   2.50 -    5.00 - light green
-        '#00cb00', #   5.00 -    7.50 - medium green
-        '#009800', #   7.50 -   10.00 - green
-        '#006500', #  10.00 -   15.00 - dark green
-        '#fefe32', #  15.00 -   20.00 - yellow
-        '#fecb00', #  20.00 -   25.00 - light orange
-        '#fe9800', #  25.00 -   30.00 - orange
-        '#fe6500', #  30.00 -   40.00 - dark orange
-        '#fe0000', #  40.00 -   50.00 - red
-        '#fe0098', #  50.00 -   75.00 - pink
-        '#9832cb', #  75.00 -  100.00 - light purple
-        '#650098', # 100.00 -  150.00 - purple
-        '#989898'  # 150.00 -  250.00 - gray
-        ]
+    # print('')
+    # print('---------------------------------------------------------------------------------------------------')
+    # print('Answer B: If the particular data doesnt have that [method] tag, is it possible that other datapoints for that station have that [method] tag?')
+    # print('---------------------------------------------------------------------------------------------------')
+    # print('Number of stations where some datapoints have no method but others do:    {}'.format(len(result_locs)))
+    # print('Number of datapoints where we could potentially borrow from other method: {}'.format(len(df3)))
 
-    pngfile = os.path.join('..','data','step_2_filtered_data',subfoldername,'figures','detection_limit_info_{}.png'.format(variable.replace(',','').replace(' ','_')))
-    os.makedirs(os.path.dirname(pngfile), exist_ok=True)
-
-    # -------------------------------------------------------------------------
-    # Create figure object
-    # -------------------------------------------------------------------------
-    ifig += 1
-    iplot = 0
-    if not(silent): print('     Plot - Fig ', ifig, ' ::  ',pngfile)
-    fig = plt.figure(ifig)
-
-    pwidth  = 0.5
-    pheight = 0.2
-    pdistx  = 0.10
-    pdisty  = 0.06
-
-    ncols = 3
-    nrows = 50
-
-    if len(methods) > ncols*nrows:
-        raise ValueError('We have {} methods but can only plot {} panels.'.format(len(methods),ncols*nrows))
-
-    # -------------------------------------------------------------------------
-    # Create panel: one for each method
-    # -------------------------------------------------------------------------
-    for imethod,method in enumerate(methods):
-        
-        # histogram of values
-        vals_to_plot = [ ii['ResultValue'] for ii in data_quant_limit[method] ]
-
-        if len(vals_to_plot) > 0:
-            
-            iplot += 1
-
-            sub    = fig.add_axes( [pwidth*(imethod%ncols-1),pheight*(nrows-imethod//ncols),pwidth-pdistx,pheight-pdisty] )  # [left, bottom, width, height]
-            
-            sub.hist(vals_to_plot, color='blue', edgecolor='blue')
-
-            # Add labels and title
-            if imethod//ncols == len(methods)//ncols:
-                sub.set_xlabel('ResultDetectionQuantitationLimitMeasure [mg/L]')
-            if imethod%ncols == 0:
-                sub.set_ylabel('Frequency')
-            if method == '':
-                method_str = 'n/a'
-            else:
-                if len(method) > 50:
-                    method_str = method[0:50]+'...'
-                else:
-                    method_str = method
-            sub.text(0.5,1.0,method_str,
-                         fontsize=textsize,
-                         horizontalalignment="center",
-                         verticalalignment="bottom",
-                         transform=sub.transAxes)
-
-            # median
-            sub.text(0.95,0.95,'N = '+str(len(vals_to_plot)),
-                         fontsize=textsize-2,
-                         horizontalalignment="right",
-                         verticalalignment="top",
-                         transform=sub.transAxes)
-            sub.text(0.95,0.85,'median = {:.5f}'.format(np.median(vals_to_plot)),
-                         fontsize=textsize-2,
-                         horizontalalignment="right",
-                         verticalalignment="top",
-                         transform=sub.transAxes)
-            sub.text(0.95,0.75,'range = [{:.5f},{:.5f}]'.format(np.min(vals_to_plot),np.max(vals_to_plot)),
-                         fontsize=textsize-2,
-                         horizontalalignment="right",
-                         verticalalignment="top",
-                         transform=sub.transAxes)
-
-            if iplot == 2:
-                sub.text(0.5,1.2,variable,
-                         fontsize=textsize+4,
-                         horizontalalignment="center",
-                         verticalalignment="bottom",
-                         transform=sub.transAxes)
-
-    fig.savefig(pngfile, transparent=transparent, bbox_inches=bbox_inches, pad_inches=pad_inches)
-    plt.close(fig)
+    # #
+    # print('')
+    
 
     # ------------------
     # get some details about speciations
@@ -593,6 +546,7 @@ for variable in variables:
                 
                 if ii['ResultDetectionCondition'] == 'Below Detection/Quantification Limit':
 
+                    # detection limit and unit are given --> set value to that value
                     if ( (ii['ResultDetectionQuantitationLimitMeasure'] != '') and
                          (ii['ResultDetectionQuantitationLimitUnit']    != '') and
                          not(ii['ResultDetectionQuantitationLimitMeasure'] is None) and
@@ -612,6 +566,15 @@ for variable in variables:
 
                         # note that these are recovered from BelowDetectionLimit
                         ii['ResultDetectionCondition'] = 'Below Detection/Quantification Limit (Recovered)'
+
+                    # detection limit and/or unit is not given --> use median of detection limits of this method "ResultAnalyticalMethodName"
+                    else:
+
+                        print('>>> problem 1: cant deal with Id {}'.format(ii['Id']))
+                        print('>>> {}'.format(ii))
+                        print('')
+
+                        stop
 
                 if ii['ResultValue'] != '':
                     if float(ii['ResultValue']) == 0.0:
@@ -636,17 +599,101 @@ for variable in variables:
                             # note that these are recovered from BelowDetectionLimit
                             ii['ResultDetectionCondition'] = '(Recovered)'
 
+                        # detection limit and/or unit is not given --> use median of detection limits of this method "ResultAnalyticalMethodName"
+                        else:
+
+                            ilookup = lookup_detection_limit_variable_median_per_method_and_speciation[
+                                # this variable
+                                (lookup_detection_limit_variable_median_per_method_and_speciation['variable']==variable) &
+                                # method name may contain special characters (like parenthesis) --> need to escape them
+                                (lookup_detection_limit_variable_median_per_method_and_speciation['ResultAnalyticalMethodName'].str.contains(re.escape(ii['ResultAnalyticalMethodName']), case=False, na=False, regex=True)) &
+                                # speciation may be PO4 but lookup table was already standardized to "as P" and "as N" --> toake only first 4 characters and make sure to replace speciation when value gets replaced
+                                (lookup_detection_limit_variable_median_per_method_and_speciation['MethodSpeciation']==ii['MethodSpeciation'][0:4])
+                                ]
+
+                            # if ii['Id'] == '162209056':
+                            #     stop
+                                
+                            if ( len(ilookup) == 1 ):
+
+                                # method found --> use median detection limit of this method --> make sure to set speciation to what lookup had
+                                # 'ResultDetectionCondition' = 'Zero value set to median detection limit this method (Recovered)'
+                                print('     Replace #1: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
+                                    float(ii['ResultValue']),
+                                    ii['MethodSpeciation'],
+                                    ii['ResultAnalyticalMethodName'],
+                                    #
+                                    ilookup['median'].values[0],
+                                    ilookup['MethodSpeciation'].values[0],
+                                    ilookup['ResultAnalyticalMethodName'].values[0],
+                                    ilookup['count'].values[0]))
+
+                                ii['ResultValue'] = ilookup['median'].values[0]
+                                ii['MethodSpeciation'] = ilookup['MethodSpeciation'].values[0]
+                                ii['ResultAnalyticalMethodName'] =  ilookup['ResultAnalyticalMethodName'].values[0]
+                                ii['ResultUnit'] = 'mg/L'
+                                ii['ResultDetectionQuantitationLimitUnit'] = 'mg/L'
+                                ii['ResultDetectionQuantitationLimitMeasure'] = ilookup['median'].values[0]
+                                ii['ResultDetectionCondition'] = 'Zero value set to median detection limit this method (Recovered)'
+                                    
+                            else:
+
+                                # no method found --> use median detection limit value for this variable (across all methods)
+                                # 'ResultDetectionCondition' = 'Zero value set to median detection limit all methods (Recovered)'
+                                ilookup = lookup_detection_limit_variable_median_per_speciation[
+                                    # this variable
+                                    (lookup_detection_limit_variable_median_per_speciation['variable']==variable) &
+                                    # speciation may be PO4 but lookup table was already standardized to "as P" and "as N" --> toake only first 4 characters and make sure to replace speciation when value gets replaced
+                                    (lookup_detection_limit_variable_median_per_speciation['MethodSpeciation']==ii['MethodSpeciation'][0:4])
+                                    ]
+
+                                if ( len(ilookup) == 1 ):
+
+                                    # median for this variable and speciation found -->
+                                    print('     Replace #2: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
+                                        float(ii['ResultValue']),
+                                        ii['MethodSpeciation'],
+                                        ii['ResultAnalyticalMethodName'],
+                                        #
+                                        ilookup['median'].values[0],
+                                        ilookup['MethodSpeciation'].values[0],
+                                        'any method',
+                                        ilookup['count'].values[0]))
+
+                                    ii['ResultValue'] = ilookup['median'].values[0]
+                                    ii['MethodSpeciation'] = ilookup['MethodSpeciation'].values[0]
+                                    ii['ResultAnalyticalMethodName'] =  'any method (Recovered)'
+                                    ii['ResultUnit'] = 'mg/L'
+                                    ii['ResultDetectionQuantitationLimitUnit'] = 'mg/L'
+                                    ii['ResultDetectionQuantitationLimitMeasure'] = ilookup['median'].values[0]
+                                    ii['ResultDetectionCondition'] = 'Zero value set to median detection limit all methods (Recovered)'
+
+                                else:
+                                    
+                                    print('>>> problem 2: cant deal with Id {} -->'.format(ii['Id']))
+                                    print('>>> {}'.format(ii))
+                                    print('')
+
+                                    stop
+
                 count_detection_cond_type[ResultDetectionCondition_types.index(ii['ResultDetectionCondition'])] += 1
             
             if source == 'offline':
                 only_data_with_obs_istation2 = [ ii for ii in only_data_with_obs_istation1 if ( (ii['ResultDetectionCondition']  is None) or
                                                                                                 (ii['ResultDetectionCondition'] == '(Recovered)') or
                                                                                                 (ii['ResultDetectionCondition'] == 'Below Detection/Quantification Limit (Recovered)') or
+                                                                                                (ii['ResultDetectionCondition'] == 'Zero value set to median detection limit this method (Recovered)') or
+                                                                                                (ii['ResultDetectionCondition'] == 'Zero value set to median detection limit all methods (Recovered)') or
                                                                                                 (ii['ResultDetectionCondition']  == '') ) ]
+                #
+                # make sure that these conditions are all listed in "3_merge_filtered_data" when remark code is set (e.g., for WRTDS to know that this is an adjusted value)
+                #
             else:
                 only_data_with_obs_istation2 = [ ii for ii in only_data_with_obs_istation1 if ( (ii['ResultDetectionCondition']  is None) or
                                                                                                 (ii['ResultDetectionCondition'] == '(Recovered)') or
-                                                                                                (ii['ResultDetectionCondition'] == 'Below Detection/Quantification Limit (Recovered)') ) ]
+                                                                                                (ii['ResultDetectionCondition'] == 'Below Detection/Quantification Limit (Recovered)') or
+                                                                                                (ii['ResultDetectionCondition'] == 'Zero value set to median detection limit this method (Recovered)') or
+                                                                                                (ii['ResultDetectionCondition'] == 'Zero value set to median detection limit all methods (Recovered)') ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation2)
             #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
@@ -865,7 +912,7 @@ for variable in variables:
         print("Number of stations with actual data:      {}".format(count_stations_w_obs))
         print("Number of observations in total:          {}".format(count_obs))
         print("Number of observations with filter types: {}".format(count_filter_type))
-        print("Before filtering for ResultDetectionCondition (filter 2) types are:")
+        print("After filtering for ResultDetectionCondition (filter 2) types are:")
         for iii,ii in enumerate(ResultDetectionCondition_types):
             if ResultDetectionCondition_types[iii] is None:
                 print("   {:50s}: {:8d}".format('None',count_detection_cond_type[iii]))
