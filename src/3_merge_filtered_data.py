@@ -282,7 +282,7 @@ if do_JSON:
                         if use_this:
                             
                             if limit[iidate] in ["Below Detection/Quantification Limit (Recovered)",                 # value was empty but detection limit was given --> value was replaced w/ detection limit
-                                                 "Below Detection/Quantification Limit",                             # value was specified and detection limit was given --> nothing was chnaged for value but WRTDS may want to know
+                                                 "Below Detection/Quantification Limit",                             # value was specified and detection limit was given --> nothing was changed for value but WRTDS may want to know
                                                  'Zero value set to median detection limit this method (Recovered)', # value was zero and no detection limit given --> median of detection limits of this methods was used
                                                  'Zero value set to median detection limit all methods (Recovered)', # value was zero and no det. limit and det. method was given --> median of det. limits of all methods for thsi variable was used
                                                  "(Recovered)"]:                                                     # value was zero and detection limit was given --> value was replaced w/ detection limit
