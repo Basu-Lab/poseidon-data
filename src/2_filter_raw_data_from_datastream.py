@@ -262,12 +262,12 @@ ResultSampleFraction_types = [ #
                             ]
 
 ResultDetectionCondition_types = ['',
-                                  '(Recovered)',                                                      # we are setting this --> ResultValue was originally 0.0  but now at detection limit value
+                                  '(Recovered)',                                                      # we are setting this --> value was zero and detection limit given --> set to detection limit value
                                   'Above Detection/Quantification Limit',
                                   'Below Detection/Quantification Limit',
-                                  'Below Detection/Quantification Limit (Recovered)',                 # we are setting this --> they were originally below but now valid at detection limit value
+                                  'Below Detection/Quantification Limit (Recovered)',                 # we are setting this --> value was empty but detection limit given --> set to detection limit value
                                   'Zero value set to median detection limit this method (Recovered)', # we are setting this --> value was zero and no detection limit given --> median of detection limits of this methods was used
-                                  'Zero value set to median detection limit all methods (Recovered)', # we are setting this --> value was zero and no det. limit and det. method was given --> median of det. limits of all methods for thsi variable was used
+                                  'Zero value set to median detection limit all methods (Recovered)', # we are setting this --> value was zero and no det. limit and det. method was given --> median of det. limits of all methods for this variable was used
                                   'Detected Not Quantified',
                                   'Not Detected',
                                   'Not Reported',
@@ -618,7 +618,7 @@ for variable in variables:
 
                                 # method found --> use median detection limit of this method --> make sure to set speciation to what lookup had
                                 # 'ResultDetectionCondition' = 'Zero value set to median detection limit this method (Recovered)'
-                                print('     Replace #1: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
+                                print('    >>> Replace #1: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
                                     float(ii['ResultValue']),
                                     ii['MethodSpeciation'],
                                     ii['ResultAnalyticalMethodName'],
@@ -638,6 +638,23 @@ for variable in variables:
                                     
                             else:
 
+                                # maybe method speciation isnt given (lead to "problem 2" for small number of datapoints) --> use a default
+                                if ii['MethodSpeciation'] == '':
+                                    if variable in [
+                                            "Soluble Reactive Phosphorus (SRP)",
+                                            "Orthophosphate",
+                                            "Total Phosphorus, mixed forms"
+                                            ]:
+                                        ii['MethodSpeciation'] = 'as P'
+                                    elif variable in [
+                                            "Organic Nitrogen",                                    # as N
+                                            "Total Nitrogen, mixed forms",                         # as N
+                                            "Nitrite",                                             # as N or NO2 * 0.304 = as N
+                                            "Inorganic nitrogen (nitrate and nitrite)",            # as N   
+                                            "Nitrate"
+                                            ]:
+                                        ii['MethodSpeciation'] = 'as N'
+                                    
                                 # no method found --> use median detection limit value for this variable (across all methods)
                                 # 'ResultDetectionCondition' = 'Zero value set to median detection limit all methods (Recovered)'
                                 ilookup = lookup_detection_limit_variable_median_per_speciation[
@@ -650,7 +667,7 @@ for variable in variables:
                                 if ( len(ilookup) == 1 ):
 
                                     # median for this variable and speciation found -->
-                                    print('     Replace #2: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
+                                    print('    >>> Replace #2: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
                                         float(ii['ResultValue']),
                                         ii['MethodSpeciation'],
                                         ii['ResultAnalyticalMethodName'],
@@ -912,15 +929,15 @@ for variable in variables:
         print("Number of stations with actual data:      {}".format(count_stations_w_obs))
         print("Number of observations in total:          {}".format(count_obs))
         print("Number of observations with filter types: {}".format(count_filter_type))
-        print("After filtering for ResultDetectionCondition (filter 2) types are:")
+        print("Before filtering for ResultDetectionCondition but after adjusting zero values etc (filter 2) types are:")
         for iii,ii in enumerate(ResultDetectionCondition_types):
             if ResultDetectionCondition_types[iii] is None:
-                print("   {:50s}: {:8d}".format('None',count_detection_cond_type[iii]))
+                print("   {:65s}: {:8d}".format('None',count_detection_cond_type[iii]))
             elif ResultDetectionCondition_types[iii] == '':
-                print("   {:50s}: {:8d}".format('[blank]',count_detection_cond_type[iii]))
+                print("   {:65s}: {:8d}".format('[blank]',count_detection_cond_type[iii]))
             else:
-                print("   {:50s}: {:8d}".format(ResultDetectionCondition_types[iii],count_detection_cond_type[iii]))
-        print("   {:50s}: {:8d}".format("TOTAL",np.sum(count_detection_cond_type)))
+                print("   {:65s}: {:8d}".format(ResultDetectionCondition_types[iii],count_detection_cond_type[iii]))
+        print("   {:65s}: {:8d}".format("TOTAL",np.sum(count_detection_cond_type)))
         if np.sum(count_detection_cond_type) != nfilter_vals[1]:
             raise ValueError('Missing some ResultDetectionCondition')
 
