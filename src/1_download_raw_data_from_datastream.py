@@ -78,6 +78,36 @@ for variable in variables:
     print("Working on variable: {}".format(variable))
     filt = "CharacteristicName eq '{}'".format(variable) # filter by one char at a time  
     
+    print('Pulling and writing metadata')
+
+
+    # ########
+    # METADATA
+    # ########
+    
+    # Get locations for given parameter
+    metas = metadata({'$top': 5000,
+                       '$filter': filt,
+                       })
+    
+
+    # write location data to a csv 
+    csvName = os.path.join(subfolderpath,"Metadata_for_variable_{}.csv".format(variable.replace(' ','_')))
+    if not(os.path.exists(csvName)):
+        i=0
+        with open(csvName, 'w', newline='') as csvfile:
+            for imeta in metas:
+                i=i+1
+                # for the first observation pull the field names and use those to write to csv
+                if i==1:
+                    field_names = list(dict.keys(imeta))
+                    writer = csv.DictWriter(csvfile, fieldnames=field_names)  
+                    writer.writeheader()
+                # for each metadata record, write to the csv                 
+                writer.writerow(imeta)
+    else:
+        print('Skipping {} since file already exists.'.format(csvName))
+
     print('Pulling and writing locations')
     
     # ########
