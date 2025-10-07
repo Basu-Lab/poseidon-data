@@ -34,8 +34,15 @@ import datetime
 
 
 source          = 'offline'   # data have been downloaded with script "1_download_raw_data_from_dataset.py"
-version_offline = '20240117'  #'20240117' # when were data downloaded? name of folder in "offline_data";
+#version_offline = '20240117'  #'20240117' # when were data downloaded? name of folder in "offline_data";
 versions_offline = ['20240117','20250808']
+
+# filter 11 is removing outliers
+# --> 'station-wise'   :: mean/std-dev and median/IQR are derived per stations 
+# --> 'variable-wise'  :: mean/std-dev and median/IQR are derived across all stations
+# --> 'after-merge'    :: filtering will be applied after merging; not in this script 
+filter_11_method = 'after-merge'   
+
 
 # name of subfolder for filtered data
 subfoldername = '{:04d}{:02d}{:02d}'.format(datetime.datetime.today().year,datetime.datetime.today().month,datetime.datetime.today().day)
@@ -180,7 +187,7 @@ def data_unify_speciation(data,ignore_unknown=False):
 
     return data
 
-def get_only_data_with_obs(variable, subfoldername, version_offline):
+def get_only_data_with_obs(variable, subfoldername, versions_offline):
 
     filename = os.path.join('..','data','step_2_filtered_data',subfoldername,variable.replace(',','').replace(' ','_')+"_tmp.json")
     if not(os.path.exists(filename)): #True: #
@@ -241,9 +248,9 @@ variables = [ #
               #"Inorganic nitrogen (ammonia, nitrate and nitrite)",  # as N    ------> Nandita/Kim "dont do this one anymore" (Aug 25, 2025)
               "Organic Nitrogen",                                    # as N
               "Total Nitrogen, mixed forms",                         # as N
-              "Nitrite",                                             # as N or NO2 * 0.304 = as N
-              "Inorganic nitrogen (nitrate and nitrite)",            # as N   
+              "Inorganic nitrogen (nitrate and nitrite)",            # as N
               "Nitrate",                                             # as N or NO3 * 0.225 = as N
+              "Nitrite",                                             # as N or NO2 * 0.304 = as N
               ]
 
 
@@ -369,12 +376,77 @@ for variable in variables:
     # -------------------------------
     # get observations
     # -------------------------------
-    only_data_with_obs = get_only_data_with_obs(variable, subfoldername, version_offline)
+    only_data_with_obs = get_only_data_with_obs(variable, subfoldername, versions_offline)
+
+    # -------------------------------
+    # get org types of stations --> to count how many datapoints of each type we have after each filter
+    # -------------------------------
+
+    # read CSV lookup manually created containing data data provider org types
+    csvfile = os.path.join('..','data','step_1_offline_data','doi_raw_stations_orgtype.csv')
+    if not( os.path.exists(csvfile) ):
+        raise ValueError('File {} does not exist. Please create csv file with header: "DOI,Dataset Name,Data Collection Organization,Org Type". First columns can be filled with "python datastream/src/post-processing/get_station_DOIs_raw_data.py". Last column needs to be filled manally deciding which data provider type this is.'.format(csvfile))
+    else:
+        doi_lookup = pd.read_csv(csvfile)
+
+    # create empty dictionary with current data providers
+    lookup_org_type_by_DOI = { ii['DOI']: '' for ii in only_data_with_obs }
+
+    # go through all and see if we have info in CSV lookup manually created
+    for iDOI in lookup_org_type_by_DOI.keys():
+
+        iorgtype = list(doi_lookup[doi_lookup['DOI']==iDOI]['Org Type'])
+        if len(iorgtype) == 1:
+            lookup_org_type_by_DOI[iDOI] = iorgtype[0].strip().lower()
+        else:
+            raise ValueError('DOI {} was found {} times in lookup file {}. Expected to find it exactly ones.'.format(iDOI,len(iorgtype),csvfile))
+
+    org_types = np.unique(list(lookup_org_type_by_DOI.values()))
+    
 
     # -------------------------------
     # get detection limits for this variable
     # -------------------------------
     csvfile = os.path.join('..','data','step_2_filtered_data',subfoldername,'figures','detection_limit_info_{}.csv'.format(variable.replace(',','').replace(' ','_')))
+
+    if True: #not( os.path.exists(csvfile) ):
+
+        df = pd.DataFrame([ [ii['ResultAnalyticalMethodName'].strip(),ii['ResultDetectionQuantitationLimitMeasure'],ii['ResultDetectionQuantitationLimitUnit'],ii['MethodSpeciation']]
+                                for ii in only_data_with_obs if not( #ii['ResultDetectionQuantitationLimitUnit']=='' and
+                                                                     ii['ResultDetectionQuantitationLimitMeasure']=='') ],
+                              columns=['ResultAnalyticalMethodName','ResultDetectionQuantitationLimitMeasure','ResultDetectionQuantitationLimitUnit','MethodSpeciation']
+                              ).sort_values(by='ResultAnalyticalMethodName').reset_index(drop=True)
+
+        # add variable name
+        df.insert(0, "variable", variable)
+
+        # standardize such that unit conversion and speciation conversion can happen
+        df_select = df.rename(columns = {
+            'ResultDetectionQuantitationLimitMeasure':'ResultValue',
+            'ResultDetectionQuantitationLimitUnit': 'ResultUnit',
+            'MethodSpeciation': 'MethodSpeciation'
+                            }
+                 )
+
+        # filter only allowed units
+        df_select = df_select[df_select['ResultUnit'].isin(ResultUnit_types)]
+
+        # make this list of dictionaries
+        df_select = df_select.to_dict(orient='records')
+
+        # convert units
+        df_select = data_unit_conversion(df_select)
+
+        # convert speciation
+        df_select = data_unify_speciation(df_select,ignore_unknown=True)
+
+        # convert to dataframe
+        df_select = pd.DataFrame(df_select)
+    
+        # save to CSV
+        df_select.to_csv(csvfile, index=False)  # index=False avoids writing the row numbers
+        print("Wrote: {}".format(filename))
+
     lookup_detection_limit_variable_all_obs = pd.read_csv(csvfile)
 
     # get all methods
@@ -403,7 +475,6 @@ for variable in variables:
     lookup_detection_limit_variable_median_per_method_and_speciation = lookup_detection_limit_variable_median_per_method_and_speciation.sort_values(
         by=["variable", "ResultAnalyticalMethodName", "MethodSpeciation"]
     ).reset_index(drop=True)
-
 
     # group by both variable, speciation
     #        --------------------------------------------------------------------
@@ -506,13 +577,24 @@ for variable in variables:
         count_filter_type = np.array([ 0 for jj in range(len(ResultSampleFraction_types)) ])
         count_detection_cond_type = np.array([ 0 for jj in range(len(ResultDetectionCondition_types)) ])
 
+        iiqrs = [1,2,3,4,5,6,7,8,9,10,20,30,50]
+        iqr_to_apply = 6
+        if filter_11_method == 'station-wise':
+            count_ndata_iiqr = {iiqr : 0 for iiqr in iiqrs}
+
+        # data saved in the end
         data_to_save = {'value': []}
+        # number of filters
         nfilters = 12
+        # count overall datapoints after each filter
         nfilter_vals = [ 0  for ii in range(nfilters) ]
+        # count overall datapoints after each filter per org_type
+        nfilter_vals_org_types = { org_type : [ 0  for ii in range(nfilters) ] for org_type in org_types }
         for iistation,istation in enumerate(data_loc['value']):
 
             if (iistation % 100 == 0):
-                print("    Working on station {:5d} of {:5d} ...  stations w/ obs = {:5d}   nobs = {}     type = {}".format(iistation,nstations,count_stations_w_obs,nfilter_vals,count_filter_type))  # count_obs
+                print("    Working on station {:5d} of {:5d} ...  stations w/ obs = {:5d}   nobs = {}     type = {}".format(
+                    iistation,nstations,count_stations_w_obs,nfilter_vals,count_filter_type))  # count_obs
 
             if not(silent):
                 print('-------------------')
@@ -520,11 +602,14 @@ for variable in variables:
                 print('-------------------')
 
             station_id = istation['Id']
+            station_doi = istation['DOI']
+            station_orgtype = lookup_org_type_by_DOI[istation['DOI']]
 
             # filter 0: data of this station
             only_data_with_obs_istation0 = [ ii for ii in only_data_with_obs if ( (ii['LocationId'] == station_id) ) ]
             ifilter = 0
             nfilter_vals[ifilter] += len(only_data_with_obs_istation0)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation0)
             #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
 
             # filter 1: filter entries needed that are none
@@ -539,6 +624,7 @@ for variable in variables:
                                                                                 ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation1)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation1)
             #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
 
             # filter 2: make sure ResultDetectionCondition is set to None or if set to BelowDetectionLimit use DetectionLimit to set Value and set ResultValues that are 0.0 to DetectionLimit
@@ -607,7 +693,7 @@ for variable in variables:
                                 (lookup_detection_limit_variable_median_per_method_and_speciation['variable']==variable) &
                                 # method name may contain special characters (like parenthesis) --> need to escape them
                                 (lookup_detection_limit_variable_median_per_method_and_speciation['ResultAnalyticalMethodName'].str.contains(re.escape(ii['ResultAnalyticalMethodName']), case=False, na=False, regex=True)) &
-                                # speciation may be PO4 but lookup table was already standardized to "as P" and "as N" --> toake only first 4 characters and make sure to replace speciation when value gets replaced
+                                # speciation may be PO4 but lookup table was already standardized to "as P" and "as N" --> take only first 4 characters and make sure to replace speciation when value gets replaced (its zero values speciation does not matter)
                                 (lookup_detection_limit_variable_median_per_method_and_speciation['MethodSpeciation']==ii['MethodSpeciation'][0:4])
                                 ]
 
@@ -616,17 +702,17 @@ for variable in variables:
                                 
                             if ( len(ilookup) == 1 ):
 
-                                # method found --> use median detection limit of this method --> make sure to set speciation to what lookup had
-                                # 'ResultDetectionCondition' = 'Zero value set to median detection limit this method (Recovered)'
-                                print('    >>> Replace #1: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
-                                    float(ii['ResultValue']),
-                                    ii['MethodSpeciation'],
-                                    ii['ResultAnalyticalMethodName'],
-                                    #
-                                    ilookup['median'].values[0],
-                                    ilookup['MethodSpeciation'].values[0],
-                                    ilookup['ResultAnalyticalMethodName'].values[0],
-                                    ilookup['count'].values[0]))
+                                # # method found --> use median detection limit of this method --> make sure to set speciation to what lookup had
+                                # # 'ResultDetectionCondition' = 'Zero value set to median detection limit this method (Recovered)'
+                                # print('    >>> Replace #1: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
+                                #     float(ii['ResultValue']),
+                                #     ii['MethodSpeciation'],
+                                #     ii['ResultAnalyticalMethodName'],
+                                #     #
+                                #     ilookup['median'].values[0],
+                                #     ilookup['MethodSpeciation'].values[0],
+                                #     ilookup['ResultAnalyticalMethodName'].values[0],
+                                #     ilookup['count'].values[0]))
 
                                 ii['ResultValue'] = ilookup['median'].values[0]
                                 ii['MethodSpeciation'] = ilookup['MethodSpeciation'].values[0]
@@ -639,7 +725,7 @@ for variable in variables:
                             else:
 
                                 # maybe method speciation isnt given (lead to "problem 2" for small number of datapoints) --> use a default
-                                if ii['MethodSpeciation'] == '':
+                                if ii['MethodSpeciation'] == '' or ii['MethodSpeciation'] == 'as Unspecified' or  ii['MethodSpeciation'] == 'of Organic N':
                                     if variable in [
                                             "Soluble Reactive Phosphorus (SRP)",
                                             "Orthophosphate",
@@ -660,22 +746,22 @@ for variable in variables:
                                 ilookup = lookup_detection_limit_variable_median_per_speciation[
                                     # this variable
                                     (lookup_detection_limit_variable_median_per_speciation['variable']==variable) &
-                                    # speciation may be PO4 but lookup table was already standardized to "as P" and "as N" --> toake only first 4 characters and make sure to replace speciation when value gets replaced
+                                    # speciation may be PO4 but lookup table was already standardized to "as P" and "as N" --> take only first 4 characters and make sure to replace speciation when value gets replaced  (its zero values speciation does not matter)
                                     (lookup_detection_limit_variable_median_per_speciation['MethodSpeciation']==ii['MethodSpeciation'][0:4])
                                     ]
 
                                 if ( len(ilookup) == 1 ):
 
-                                    # median for this variable and speciation found -->
-                                    print('    >>> Replace #2: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
-                                        float(ii['ResultValue']),
-                                        ii['MethodSpeciation'],
-                                        ii['ResultAnalyticalMethodName'],
-                                        #
-                                        ilookup['median'].values[0],
-                                        ilookup['MethodSpeciation'].values[0],
-                                        'any method',
-                                        ilookup['count'].values[0]))
+                                    # # median for this variable and speciation found -->
+                                    # print('    >>> Replace #2: {:.1f} {:6s} measured w/ {:20s} with median={:.3f} {:6s} measured w/ {:20s} (based on {} values)'.format(
+                                    #     float(ii['ResultValue']),
+                                    #     ii['MethodSpeciation'],
+                                    #     ii['ResultAnalyticalMethodName'],
+                                    #     #
+                                    #     ilookup['median'].values[0],
+                                    #     ilookup['MethodSpeciation'].values[0],
+                                    #     'any method',
+                                    #     ilookup['count'].values[0]))
 
                                     ii['ResultValue'] = ilookup['median'].values[0]
                                     ii['MethodSpeciation'] = ilookup['MethodSpeciation'].values[0]
@@ -713,18 +799,21 @@ for variable in variables:
                                                                                                 (ii['ResultDetectionCondition'] == 'Zero value set to median detection limit all methods (Recovered)') ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation2)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation2)
             #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
 
             # filter 3: make sure ResultStatusID is set to be Accepted, Final, Validated, or None
             only_data_with_obs_istation3 = [ ii for ii in only_data_with_obs_istation2 if ( not(ii['ResultStatusID'] in ResultStatusID_notypes) ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation3)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation3)
             #print('filter {}: n={}'.format(ifilter,nfilter_vals[ifilter]))
 
             # filter 4: make sure units will be convertible
             only_data_with_obs_istation4 = [ ii for ii in only_data_with_obs_istation3 if ( (ii['ResultUnit'] in ResultUnit_types) ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation4)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation4)
 
             only_data_with_obs_istation4_tmp = data_unit_conversion(only_data_with_obs_istation4)
             only_data_with_obs_istation4 = only_data_with_obs_istation4_tmp
@@ -733,16 +822,19 @@ for variable in variables:
             only_data_with_obs_istation5 = [ ii for ii in only_data_with_obs_istation4 if (  (ii['ResultSampleFraction'].lower() in ResultSampleFraction_types) ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation5)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation5)
 
             # filter 6: make sure ResultValueType is one of the specified ones (i.e., 'actual')
             only_data_with_obs_istation6 = [ ii for ii in only_data_with_obs_istation5 if ( (ii['ResultValueType'].lower() in ResultValueType_types) ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation6)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation6)
 
             # filter 7: make sure MethodSpeciation is one of the specified ones (i.e., 'as N', 'as P', 'as NO2')
             only_data_with_obs_istation7 = [ ii for ii in only_data_with_obs_istation6 if ( (ii['MethodSpeciation'] in MethodSpeciation_types) ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation7)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation7)
 
             only_data_with_obs_istation7_tmp = data_unify_speciation(only_data_with_obs_istation7)
             only_data_with_obs_istation7 = only_data_with_obs_istation7_tmp
@@ -760,6 +852,7 @@ for variable in variables:
                 only_data_with_obs_istation8 = [ ii for ii in only_data_with_obs_istation7 if ( (ii['ResultValue'] > 0.0) ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation8)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation8)
 
             # if len(only_data_with_obs_istation8) > 1:
             #     stop
@@ -770,48 +863,72 @@ for variable in variables:
             only_data_with_obs_istation9 = list(np.array(only_data_with_obs_istation8)[idx])
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation9)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation9)
 
             # filter 10: make sure data points are all in date-range; if none, remove station
             only_data_with_obs_istation10 = [ ii for ii in only_data_with_obs_istation9
                                               if ( (ii['ActivityStartDate'] >= daterange_start) and (ii['ActivityStartDate'] <= daterange_end) ) ]
             ifilter += 1
             nfilter_vals[ifilter] += len(only_data_with_obs_istation10)
+            nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation10)
 
-            # # filter 11: make sure ResultValue is < mean + 6*std-dev (mean, std-dev derived for all datapoints)
-            # # --> applied only at the end because mean/stddev calculation needs all data
+            # -----------------------------------
+            # filter 11 now applied after merging
+            # -----------------------------------
+            # filter 11: make sure ResultValue is < mean + 6*std-dev (mean, std-dev derived for all datapoints)
+            if filter_11_method == 'station-wise':
 
-            only_data_with_obs_istation11 = only_data_with_obs_istation10
-            #ifilter += 1
-            #nfilter_vals[ifilter] += len(only_data_with_obs_istation10)
+                # if filter_11_method == 'station-wise'  --> applied here because mean/stddev or median/IQR calculation needs only this station's data
+                if len(only_data_with_obs_istation10) > 0:
+
+                    data_tmp = [ ii['ResultValue'] for ii in only_data_with_obs_istation10 ]
+
+                    med = np.median(data_tmp)
+                    iqr = np.percentile(data_tmp,75)-np.percentile(data_tmp,25)
+
+                    if iqr == 0.0:
+                        nkeep = len([ ii['ResultValue'] for ii in only_data_with_obs_istation10 if (ii['ResultValue'] < med + iqr*iqr_to_apply) ])
+                        print('station {:8s}: med={:6.4f} iqr={:6.4f} based on {:4d} observations --> keeping {}'.format(
+                            only_data_with_obs_istation10[0]['LocationId'],med,iqr,len(data_tmp),nkeep))
+
+                        stop
+
+                    # some stats for the end: keep values < median + 6 * IQR
+                    # - "<" is important such that stations where all values are set to detection limit will have IQR=0.0 and we want to get rid of those stations
+                    # - "<=" would keep all of them
+                    for iiqr in iiqrs:
+                        # count number of observations that will be discarded
+                        count_ndata_iiqr[iiqr] += np.sum(data_tmp >= (med + iiqr*iqr))
+
+                    only_data_with_obs_istation11 = [ ii for ii in only_data_with_obs_istation10 if (ii['ResultValue'] < med + iqr*iqr_to_apply) ]
             
-            # if (iistation == len(data_loc['value'])-1):
-            #     data_tmp = [ float(ii['ResultValue']) for ii in only_data_with_obs_istation10 ]
-            #     mu = np.mean(data_tmp)
-            #     sig = np.std(data_tmp)
+                else:
+                    only_data_with_obs_istation11 = only_data_with_obs_istation10
 
-            #     print("All observations:")
-            #     print("   Mean:   {:.4f}".format(np.mean(data_tmp)))
-            #     print("   Stddev: {:.4f}".format(np.std(data_tmp)))
-            #     print("   p1:     {:.4f}".format(np.percentile(data_tmp, 1.0)))
-            #     print("   p5:     {:.4f}".format(np.percentile(data_tmp, 5.0)))
-            #     print("   p50:    {:.4f}".format(np.percentile(data_tmp,50.0)))
-            #     print("   p95:    {:.4f}".format(np.percentile(data_tmp,95.0)))
-            #     print("   p99:    {:.4f}".format(np.percentile(data_tmp,99.0)))
-            #     print("   p99.9:  {:.4f}".format(np.percentile(data_tmp,99.9)))
-            #     for istddev in [1,2,3,4,5,6,7,8,9,10,20,30,50]:
-            #         ndata = np.sum(allval>(np.mean(allval)+istddev*np.std(allval)))
-            #         print("   number of datapoints larger than mean + {:2d}*stddev:    {:5d}  ({:6.4f}% of datapoints)".format(istddev,ndata,ndata/count_all*100.))
+                ifilter += 1
+                nfilter_vals[ifilter] += len(only_data_with_obs_istation11)
+                nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation11)
+
+            elif filter_11_method == 'variable-wise':
                 
-            #     only_data_with_obs_istation11 = [ ii for ii in only_data_with_obs_istation10 if ( (float(ii['ResultValue']) < mu + 6*sig) ) ]
-            # else:
-            #     only_data_with_obs_istation11 = only_data_with_obs_istation10         
-            # ifilter += 1
-            # nfilter_vals[ifilter] += len(only_data_with_obs_istation11)
+                # if filter_11_method == 'variable-wise' --> applied only at the end because mean/stddev or median/IQR calculation needs all data 
+                only_data_with_obs_istation11 = only_data_with_obs_istation10
 
-            # if len(only_data_with_obs_istation8) > 1:
-            #     stop
+                #ifilter += 1
+                #nfilter_vals[ifilter] += len(only_data_with_obs_istation11)
+                #nfilter_vals_org_types[station_orgtype][ifilter] += len(only_data_with_obs_istation11)
+
+            elif filter_11_method == 'after-merge':
+
+                only_data_with_obs_istation11 = only_data_with_obs_istation10
+
+            else:
+                raise ValueError('Filter method "{}" for fileter 11 not implemented.'.format(filter_11_method))
 
             only_data_with_obs_istation = only_data_with_obs_istation11
+
+
+            only_data_with_obs_istation = only_data_with_obs_istation10
 
             if len(only_data_with_obs_istation) != 0:
 
@@ -822,6 +939,9 @@ for variable in variables:
                 count_stations_w_obs += 1
 
                 if (count_obs != nfilter_vals[ifilter]):
+                    raise ValueError('Not matching station counts. Should not happen.')
+
+                if (count_obs != np.sum([ nfilter_vals_org_types[org_type][ifilter] for org_type in org_types])):
                     raise ValueError('Not matching station counts. Should not happen.')
 
                 count_filter_type += np.array([ [ ii['ResultSampleFraction'].lower() for ii in only_data_with_obs_istation ].count(ResultSampleFraction_types[jj]) for jj in range(len(ResultSampleFraction_types)) ])
@@ -843,64 +963,87 @@ for variable in variables:
 
         print("    Working on station {:5d} of {:5d} ...  stations w/ obs = {:5d}   nobs = {}     type = {}".format(iistation,nstations,count_stations_w_obs,nfilter_vals,count_filter_type))
 
-                
+
         data_to_save2 = {'value': []}
+        if filter_11_method == 'variable-wise':
 
-        # filter 11: make sure ResultValue is < mean + 6*std-dev (mean, std-dev derived for all datapoints)
-        # --> applied only at the end because mean/stddev calculation needs all data
-        # (a) get mean and stddev of all observations
-        max_data_thresh = 10000000000000.0  # used to be 100.0
-        if (variable == 'Total Phosphorus, mixed forms') or (variable == 'Orthophosphate') or (variable == 'Soluble Reactive Phosphorus (SRP)'):
-            data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations'] if float(iobs['ResultValue']) < max_data_thresh ] for station in data_to_save['value'] ]
-            data_tmp_all = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
-        elif (variable in ["Inorganic nitrogen (ammonia, nitrate and nitrite)",
-                           "Organic Nitrogen",
-                           "Total Nitrogen, mixed forms",
-                           "Nitrite", "Inorganic nitrogen (nitrate and nitrite)",
-                           "Nitrate"]):
-            data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations'] if float(iobs['ResultValue']) < max_data_thresh ] for station in data_to_save['value'] ]
-            data_tmp_all = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
-        else:
-            data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
-            data_tmp_all = data_tmp
-        data_tmp     = [ x for xs in data_tmp     for x in xs ]
-        data_tmp_all = [ x for xs in data_tmp_all for x in xs ]
-        print('Number of datapoints discarded .lt. {}: {}'.format(max_data_thresh, len(data_tmp_all)-len(data_tmp)))
-                 
-        mu  = np.mean(data_tmp)
-        sig = np.std(data_tmp)
-        sig_to_apply = 6
+            # filter 11: make sure ResultValue is < mean + 6*std-dev (mean, std-dev derived for all datapoints)
+            # --> applied only at the end because mean/stddev calculation needs all data
+            # (a) get mean and stddev of all observations
+            max_data_thresh = 10000000000000.0  # used to be 100.0
+            if (variable == 'Total Phosphorus, mixed forms') or (variable == 'Orthophosphate') or (variable == 'Soluble Reactive Phosphorus (SRP)'):
+                data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations'] if float(iobs['ResultValue']) < max_data_thresh ] for station in data_to_save['value'] ]
+                data_tmp_all = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
+            elif (variable in ["Inorganic nitrogen (ammonia, nitrate and nitrite)",
+                               "Organic Nitrogen",
+                               "Total Nitrogen, mixed forms",
+                               "Nitrite", "Inorganic nitrogen (nitrate and nitrite)",
+                               "Nitrate"]):
+                data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations'] if float(iobs['ResultValue']) < max_data_thresh ] for station in data_to_save['value'] ]
+                data_tmp_all = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
+            else:
+                data_tmp     = [ [ float(iobs['ResultValue']) for iobs in station['observations']                                                 ] for station in data_to_save['value'] ]
+                data_tmp_all = data_tmp
+            data_tmp     = [ x for xs in data_tmp     for x in xs ]
+            data_tmp_all = [ x for xs in data_tmp_all for x in xs ]
+            print('Number of datapoints discarded .lt. {}: {}'.format(max_data_thresh, len(data_tmp_all)-len(data_tmp)))
+                     
+            mu  = np.mean(data_tmp)
+            sig = np.std(data_tmp)
+            sig_to_apply = 6
 
-        med = np.mean(data_tmp)
-        iqr = np.percentile(data_tmp,75)-np.percentile(data_tmp,25)
-        iqr_to_apply = 6
+            med = np.median(data_tmp)
+            iqr = np.percentile(data_tmp,75)-np.percentile(data_tmp,25)
 
-        if count_stations_w_obs > 0:
+            if count_stations_w_obs > 0:
+                print("All observations:")
+                print("   Mean:   {:.4f}".format(np.mean(data_tmp)))
+                print("   Stddev: {:.4f}".format(np.std(data_tmp)))
+                print("   Max:    {:.4f}".format(np.max(data_tmp)))
+                for istddev in iiqrs:
+                    ndata = np.sum(data_tmp>(mu+istddev*sig))
+                    if (istddev == sig_to_apply):
+                        extra_str = ' <<< this one is used/applied'
+                    else:
+                        extra_str = ''
+                    print("   number of datapoints larger than mean + {:2d}*stddev:    {:5d}  ({:6.4f}% of datapoints)  {}".format(istddev,ndata,ndata/len(data_tmp)*100.,extra_str))
+                print('   Note: (datapoints that are larger than max_threshold need to be added to these numbers)')
+
+                print("All observations:")
+                print("   Median:   {:.4f}".format(np.median(data_tmp)))
+                print("   IQR:      {:.4f}".format(iqr))
+                print("   Max:      {:.4f}".format(np.max(data_tmp)))
+                for iiqr in iiqrs:
+                    ndata = np.sum(data_tmp>(med+iiqr*iqr))
+                    if (iiqr == iqr_to_apply):
+                        extra_str = ' <<< this one is used/applied'
+                    else:
+                        extra_str = ''
+                    print("   number of datapoints larger than median + {:2d}*IQR:    {:5d}  ({:6.4f}% of datapoints)  {}".format(iiqr,ndata,ndata/len(data_tmp)*100.,extra_str))
+                print('   Note: (datapoints that are larger than max_threshold need to be added to these numbers)')
+
+        elif filter_11_method == 'station-wise':
+            
+            # just print the stats
             print("All observations:")
-            print("   Mean:   {:.4f}".format(np.mean(data_tmp)))
-            print("   Stddev: {:.4f}".format(np.std(data_tmp)))
-            print("   Max:    {:.4f}".format(np.max(data_tmp)))
-            for istddev in [1,2,3,4,5,6,7,8,9,10,20,30,50]:
-                ndata = np.sum(data_tmp>(mu+istddev*sig))
-                if (istddev == sig_to_apply):
-                    extra_str = ' <<< this one is used/applied'
-                else:
-                    extra_str = ''
-                print("   number of datapoints larger than mean + {:2d}*stddev:    {:5d}  ({:6.4f}% of datapoints)  {}".format(istddev,ndata,ndata/len(data_tmp)*100.,extra_str))
-            print('   Note: (datapoints that are larger than max_threshold need to be added to these numbers)')
-
-            print("All observations:")
-            print("   Median:   {:.4f}".format(np.median(data_tmp)))
-            print("   IQR:      {:.4f}".format(iqr))
-            print("   Max:      {:.4f}".format(np.max(data_tmp)))
-            for iiqr in [1,2,3,4,5,6,7,8,9,10,20,30,50]:
-                ndata = np.sum(data_tmp>(med+iiqr*iqr))
+            print("   Median:   (varies; derived per station)")
+            print("   IQR:      (varies; derived per station)")
+            print("   Max:      (varies; derived per station)")
+            ndata_filter10 = nfilter_vals[10]
+            for iiqr in iiqrs:
+                ndata = count_ndata_iiqr[iiqr]
                 if (iiqr == iqr_to_apply):
                     extra_str = ' <<< this one is used/applied'
                 else:
                     extra_str = ''
-                print("   number of datapoints larger than median + {:2d}*IQR:    {:5d}  ({:6.4f}% of datapoints)  {}".format(iiqr,ndata,ndata/len(data_tmp)*100.,extra_str))
-            print('   Note: (datapoints that are larger than max_threshold need to be added to these numbers)')
+                print("   number of datapoints larger than median + {:2d}*IQR:    {:5d}  ({:6.4f}% of datapoints)  {}".format(iiqr,ndata,ndata/ndata_filter10*100.,extra_str))
+
+        elif filter_11_method == 'after-merge':
+            print('filter 11 will be applied after merging')
+
+        else:
+            raise ValueError('Filter method "{}" for filter 11 not implemented.'.format(filter_11_method))
+        # done with filter 11: outlier detection
 
         count_stations_w_obs = 0
         count_filter_type = np.array([ 0 for jj in range(len(ResultSampleFraction_types)) ])
@@ -911,9 +1054,20 @@ for variable in variables:
 
             tmp = []
             for iobs in station['observations']:
-                #if (float(iobs['ResultValue']) < mu+sig_to_apply*sig):
-                if (float(iobs['ResultValue']) < med+iqr_to_apply*iqr):
+
+                if filter_11_method == 'variable-wise':
+                    # here is where variable-wise filtering actually happens
+                    if (float(iobs['ResultValue']) < med+iqr_to_apply*iqr):  #if (float(iobs['ResultValue']) < mu+sig_to_apply*sig):
+                        tmp.append(iobs)
+                elif filter_11_method == 'station-wise':
+                    # we do not do anything here since filtering already happened
                     tmp.append(iobs)
+                elif filter_11_method == 'after-merge':
+                    # we do not do anything here since filtering will be done after merge
+                    tmp.append(iobs)
+                else:
+                    raise ValueError('Filter method "{}" for filter 11 not implemented.'.format(filter_11_method))
+                
             if len(tmp) > 0:
                 station['observations'] = tmp
                 data_to_save2['value'].append(station)
@@ -921,14 +1075,19 @@ for variable in variables:
                 count_stations_w_obs += 1
                 count_obs += len(tmp)
                 nfilter_vals[11] += len(tmp)
+                nfilter_vals_org_types[lookup_org_type_by_DOI[station['DOI']]][11] += len(tmp)
 
                 count_filter_type += np.array([ [ ii['ResultSampleFraction'].lower() for ii in tmp ].count(ResultSampleFraction_types[jj]) for jj in range(len(ResultSampleFraction_types)) ])
                 
 
         print("   Working on station {:5d} of {:5d} ...  stations w/ obs = {:5d}   nobs = {}     type = {}".format(iistation+1,nstations,count_stations_w_obs,nfilter_vals,count_filter_type))  # count_obs
+
+        print('')
         print("Number of stations with actual data:      {}".format(count_stations_w_obs))
         print("Number of observations in total:          {}".format(count_obs))
         print("Number of observations with filter types: {}".format(count_filter_type))
+
+        print('')
         print("Before filtering for ResultDetectionCondition but after adjusting zero values etc (filter 2) types are:")
         for iii,ii in enumerate(ResultDetectionCondition_types):
             if ResultDetectionCondition_types[iii] is None:
@@ -941,10 +1100,24 @@ for variable in variables:
         if np.sum(count_detection_cond_type) != nfilter_vals[1]:
             raise ValueError('Missing some ResultDetectionCondition')
 
+        # print distribution of datapoints across org types and filters
+        print('')
+        print('Number of datapoints after each filter per org-type:')
+        for org_type in org_types:
+            print('  {}: {}'.format(org_type,nfilter_vals_org_types[org_type]))
+        print('  {}: {}'.format('TOTAL',nfilter_vals))
+        filename_stats = os.path.join('..','data','step_2_filtered_data',subfoldername,variable.replace(',','').replace(' ','_')+"_stats.json")
+        nfilter_vals_org_types['total'] = nfilter_vals
+        with open(filename_stats, 'w', encoding='utf-8') as ff:
+            json.dump(nfilter_vals_org_types, ff, ensure_ascii=False, indent=4)
+        print("Wrote data to: {}".format(filename_stats))
+
         with open(filename, 'w', encoding='utf-8') as ff:
             json.dump(data_to_save2, ff, ensure_ascii=False, indent=4)
+        print('')
         print("Wrote data to: {}".format(filename))
 
+        # stop
         
 
 
