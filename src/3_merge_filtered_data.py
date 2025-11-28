@@ -32,12 +32,12 @@
 # python 3_merge_filtered_data.py --nutrient_type 'dissolved phosphorus' --min_years_with_obs 0   --version=20250728
 
 # some variables only available since "20250910" since allowed filter types changed then
-# python 3_merge_filtered_data.py --nutrient_type 'nitrate'                     --min_years_with_obs 0   --version=20250910
-# python 3_merge_filtered_data.py --nutrient_type 'organic nitrogen'            --min_years_with_obs 0   --version=20250910
-# python 3_merge_filtered_data.py --nutrient_type 'total nitrogen'              --min_years_with_obs 0   --version=20250910
-# python 3_merge_filtered_data.py --nutrient_type 'total phosphorus'            --min_years_with_obs 0   --version=20250910
-# python 3_merge_filtered_data.py --nutrient_type 'orthophosphate'              --min_years_with_obs 0   --version=20250910
-# python 3_merge_filtered_data.py --nutrient_type 'soluble reactive phosphorus' --min_years_with_obs 0   --version=20250910
+# python 3_merge_filtered_data.py --nutrient_type 'nitrate'                     --min_years_with_obs 0   --version=20251009
+# python 3_merge_filtered_data.py --nutrient_type 'organic nitrogen'            --min_years_with_obs 0   --version=20251009
+# python 3_merge_filtered_data.py --nutrient_type 'total nitrogen'              --min_years_with_obs 0   --version=20251009
+# python 3_merge_filtered_data.py --nutrient_type 'total phosphorus'            --min_years_with_obs 0   --version=20251009
+# python 3_merge_filtered_data.py --nutrient_type 'orthophosphate'              --min_years_with_obs 0   --version=20251009
+# python 3_merge_filtered_data.py --nutrient_type 'soluble reactive phosphorus' --min_years_with_obs 0   --version=20251009
 
 
 
@@ -57,6 +57,7 @@ import json
 import numpy as np
 from pathlib import Path
 import datetime
+import pandas as pd
 
 
 
@@ -73,10 +74,14 @@ stations_to_process='all'
 
 nutrient_types     = 'nitrate,total phosphorus,orthophosphate'  # list of nutrient types to process
 min_years_with_obs = 0              # stations only with at least this many years with data will be written to file (set to 0 to include all stations)
+min_nobs           = 30             # minimum number of points (above or below detection limit)
+min_nobs_not_detect_limit = 30      # minimum number of datapoints above detection limit
+iqr_to_apply       = 6              # iqr multiplier to apply; e.g. iqr_to_apply=6 --> outliers values >= median + 6*iqr are discarded
 version            = '20250728'     # version of filtered data; needs to be name of sub-folder in "data/step_2_filtered_data"
 version            = '20250809'
 version            = '20250810'
 version            = '20250910'
+version            = '20251009'
 
 parser  = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter,
                                   description='''Merge filtered nutrient observations per variable (e.g., nitrate and nitrite) to combined nutrient observation (e.g., nitrogen).''')
@@ -108,15 +113,51 @@ del parser, args
 
 
 
-
 # ------------------------------------
 # code starts here
 # ------------------------------------
+
+
+# -------------------------------
+# get org types of stations --> to count how many datapoints of each type we have after each filter
+# -------------------------------
+
+# read CSV lookup manually created containing data data provider org types
+csvfile = os.path.join('..','data','step_1_offline_data','doi_raw_stations_orgtype.csv')
+if not( os.path.exists(csvfile) ):
+    raise ValueError('File {} does not exist. Please create csv file with header: "DOI,Dataset Name,Data Collection Organization,Org Type". First columns can be filled with "python datastream/src/post-processing/get_station_DOIs_raw_data.py". Last column needs to be filled manally deciding which data provider type this is.'.format(csvfile))
+else:
+    doi_lookup = pd.read_csv(csvfile)
+
+org_types = np.unique(list(doi_lookup['Org Type']))
+org_types = [ oo.strip().lower() for oo in org_types ]
+
+       
+
+    
 
 if do_JSON:
 
     # select nutrient variables that will be needed/merged for a nutrient type
     for nutrient_type in nutrient_types:
+
+        nmergesteps = 8
+
+        # description of merge steps
+        nmergestep_names = [
+            'merge step 0: amount of (filtered) data points',
+            'merge step 1: reduction due to only using certain filter types',
+            'merge step 2: reduction due to multiple values per day --> use median',
+            'merge step 3: reduction due to merging multiple solutes into one',
+            'merge step 4: reduction due to outliers',
+            'merge step 5: reduction due to minimum number of datapoints (min_nobs; e.g., 30)',
+            'merge step 6: reduction due to minimum number of datapoints above detection limit (min_nobs_not_detect_limit; e.g., 30)',
+            'merge step 7: reduction due to minimum number of years w/ obs (min_years_with_obs; e.g., 0)'
+            ]
+        # count overall datapoints after each merge step
+        nmergestep_vals = [ 0  for ii in range(nmergesteps) ]
+         # count overall datapoints after each merge-step per org_type
+        nmergestep_vals_org_types = { org_type : [ 0  for ii in range(nmergesteps) ] for org_type in org_types }
         
         # "Organic phosphorus",                                   # has no datapoints for filtered/unfiltered
         # "Inorganic nitrogen (ammonia, nitrate and nitrite)",    # almost no datapoints
@@ -184,7 +225,8 @@ if do_JSON:
             stations = stations_to_process
             
         print('Number of UNIQUE stations to process: {}'.format(len(stations)))
-
+    
+        
         # -------------------------------
         # filter data and merge multiple variables into one and handle multiple values per day
         # -------------------------------
@@ -225,6 +267,10 @@ if do_JSON:
                     station_lat = data[variable]['value'][idx_station]['Latitude']
                     station_lon = data[variable]['value'][idx_station]['Longitude']
 
+                    # get org_type
+                    doi = data[variable]['value'][idx_station]['DOI']
+                    org_type = doi_lookup.loc[doi_lookup['DOI']==doi]['Org Type'].values[0].strip().lower()
+
                     # get all dates for that station's observations
                     nobs  = len(data[variable]['value'][idx_station]['observations'])
                     dates = [ data[variable]['value'][idx_station]['observations'][jj]['ActivityStartDate']        for jj in range(nobs) ]
@@ -232,7 +278,19 @@ if do_JSON:
                     filt  = [ data[variable]['value'][idx_station]['observations'][jj]['ResultSampleFraction']     for jj in range(nobs) ]
                     limit = [ data[variable]['value'][idx_station]['observations'][jj]['ResultDetectionCondition'] for jj in range(nobs) ]
 
-                    # collect all
+                    # --------------------------------
+                    # 0. count what we start with
+                    # --------------------------------
+                    # merge step 0: amount of (filtered) data points
+                    imergestep = 0
+                    nmergestep_vals[imergestep] += nobs
+
+                    # count by org-type
+                    nmergestep_vals_org_types[org_type][imergestep] += nobs
+
+                    # --------------------------------
+                    # 1. pick only relevant filter types
+                    # --------------------------------
                     for iidate,idate in enumerate(dates):
                         if nutrient_type == 'nitrate':
                             use_this = False
@@ -250,7 +308,7 @@ if do_JSON:
                                 use_this = True
                             elif variable == 'Nitrite' and filt[iidate].lower() in ["unfiltered"]:
                                 use_this = True
-                            if   variable == 'Nitrate' and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field","unfiltered","dissolved"]:
+                            if   variable == 'Nitrate' and filt[iidate].lower() in ["filtered","filtered, lab","filtered, field"]: #,"unfiltered","dissolved"]:
                                 use_this = True
                             elif variable == 'Nitrate' and filt[iidate].lower() in ["dissolved"]:
                                 use_this = True
@@ -294,13 +352,23 @@ if do_JSON:
                             else:
                                 data_obs[variable][idate] = [{'val':obs[iidate],'remark':remark}]
 
+                            # merge step 1: reduction due to only using certain filter types
+                            imergestep = 1
+                            nmergestep_vals[imergestep] += len([obs[iidate]])
+
+                            # count by org-type
+                            nmergestep_vals_org_types[org_type][imergestep] += len([obs[iidate]])
+                            
+
                     # just to be on the safe side; because they got filtered and cant be used anymore
                     del nobs
                     del dates
                     del obs
                     del filt
-                        
-                    # average in case there is multiple observations
+
+                    # --------------------------------
+                    # 2. average in case there is multiple observations
+                    # --------------------------------
                     dates = list(np.sort(list(data_obs[variable].keys())))
                     for iidate,idate in enumerate(dates):
                             
@@ -310,6 +378,13 @@ if do_JSON:
                         rems = [ii['remark'] for ii in data_obs[variable][idate]]
                         idx = np.argmin(np.abs(np.array(vals)-np.median(vals)))
                         data_obs[variable][idate] = {'val':np.median(vals),'remark':rems[idx]}
+
+                        # merge step 2: reduction due to multiple values per day --> use median
+                        imergestep = 2
+                        nmergestep_vals[imergestep] += 1
+
+                        # count by org-type
+                        nmergestep_vals_org_types[org_type][imergestep] += 1
                     
                     # just collect all unique dates across all variables
                     dates_all.append(list(dates))
@@ -326,6 +401,9 @@ if do_JSON:
             # flatten list
             dates_all = np.sort([ x for xs in dates_all for x in xs ])
 
+            # --------------------------------
+            # 3. combine solutes
+            # --------------------------------
             # now combine all values to one time series
             data_obs_combined = { }
             for iidate,idate in enumerate(dates_all):
@@ -379,23 +457,72 @@ if do_JSON:
                 else:
                     raise ValueError('Nutrient type not known.')
 
+            # merge step 3: reduction due to merging multiple solutes into one
+            imergestep = 3
+            nmergestep_vals[imergestep] += len(data_obs_combined)
 
-            if nutrient_type == 'nitrate':
-                string_vars = "1-Inorganic_nitrogen_(nitrate_and_nitrite)_filtered_or_unfiltered_or_dissolved__OR__2-sum_Nitrate_filtered_or_unfiltered_or_dissolved_and_Nitrite_filtered_or_unfiltered_or_dissolved__OR__3-only_Nitrate_filtered_or_unfiltered_or_dissolved__in_mg/l \n"
-            elif nutrient_type == 'organic nitrogen':
-                string_vars = "1-Organic_Nitrogen_unfiltered__in_mg/l \n"
-            elif nutrient_type == 'total nitrogen':
-                string_vars = "1-Total_Nitrogen,_mixed forms_unfiltered_or_total__in_mg/l \n"
-            elif nutrient_type == 'total phosphorus':
-                string_vars = "1-Total_Phosphorus,_mixed forms_unfiltered_or_total__in_mg/l \n"
-            elif nutrient_type == 'orthophosphate':
-                string_vars = "1-Orthophosphate_filtered_or_dissolved__in_mg/l \n"
-            elif nutrient_type == 'soluble reactive phosphorus':
-                string_vars = "1-Soluble_Reactive_Phosphorus_(SRP)_filtered_or_dissolved__in_mg/l \n"
-            else:
-                raise ValueError('Nutrient type not known.')
+            # count by org-type
+            nmergestep_vals_org_types[org_type][imergestep] += len(data_obs_combined)
 
+            # --------------------------------
+            # 4. outliers
+            # --------------------------------
+
+            if len(data_obs_combined)>0:
+                data_tmp = [ data_obs_combined[ii]['val'] for ii in data_obs_combined ]
+                med = np.median(data_tmp)
+                iqr = np.percentile(data_tmp,75)-np.percentile(data_tmp,25)
+                data_obs_combined_outliers = { idate: data_obs_combined[idate] for idate in data_obs_combined.keys() if data_obs_combined[idate]['val'] >= med + iqr*iqr_to_apply }
+                data_obs_combined          = { idate: data_obs_combined[idate] for idate in data_obs_combined.keys() if data_obs_combined[idate]['val'] <  med + iqr*iqr_to_apply }
+
+                # if len(data_obs_combined_outliers) > 0:
+                #     print('discard datapoints with "val" >= {:.4f} + {:.4f}*{:d}: {}'.format(
+                #         med,iqr,iqr_to_apply,[ data_obs_combined_outliers[ii]['val'] for ii in data_obs_combined_outliers ]))
+
+            # merge step 4: reduction due to outliers
+            imergestep = 4
+            nmergestep_vals[imergestep] += len(data_obs_combined)
+
+            # count by org-type
+            nmergestep_vals_org_types[org_type][imergestep] += len(data_obs_combined)
+
+            
+            # --------------------------------
+            # 5. min number of datapoints
+            # --------------------------------
+
+            if len(data_obs_combined)>0:
+                if len(data_obs_combined)<min_nobs:
+                    data_obs_combined = {}
+            
+            # merge step 5: reduction due to minimum number of datapoints (min_nobs; e.g., 30)
+            imergestep = 5
+            nmergestep_vals[imergestep] += len(data_obs_combined)
+
+            # count by org-type
+            nmergestep_vals_org_types[org_type][imergestep] += len(data_obs_combined)
+
+            # --------------------------------
+            # 6. min number of datapoints above detection limit
+            # --------------------------------
+
+            if len(data_obs_combined)>0:
+                nobs_above = np.sum([ data_obs_combined[ii]['remark'] != '<' for ii in data_obs_combined ])
+                if nobs_above<min_nobs_not_detect_limit:
+                    data_obs_combined = {}
+            
+            # merge step 6: reduction due to minimum number of datapoints above detection limit (min_nobs_not_detect_limit; e.g., 30)
+            imergestep = 6
+            nmergestep_vals[imergestep] += len(data_obs_combined)
+
+            # count by org-type
+            nmergestep_vals_org_types[org_type][imergestep] += len(data_obs_combined)
+
+            # --------------------------------
+            # 7. min number of years with observations
+            # --------------------------------
             # just any years
+            dates_all = list(data_obs_combined.keys())
             nyears=len(np.unique([ ii[0:4] for ii in dates_all ]))
             # years between 2000 and 2025
             #nyears=np.sum([ str(ii) in np.unique([ ii[0:4] for ii in dates_all ]) for ii in range(2000,2025) ])
@@ -415,12 +542,50 @@ if do_JSON:
                                                        'lon': station_lon,
                                                        'data_obs_median': np.median([ data_obs_combined[ii]['val'] for ii in data_obs_combined]),
                                                        'data_obs': data_obs_combined }
+
+                        # merge step 7: reduction due to minimum number of years w/ obs (min_years_with_obs; e.g., 0)
+                        imergestep = 7
+                        nmergestep_vals[imergestep] += len(data_obs_combined)
+
+                        # count by org-type
+                        nmergestep_vals_org_types[org_type][imergestep] += len(data_obs_combined)
+                        
             else:
                 if not(silent):
                     print("Station does only have {} years with observations which is smaller than minimum nmber of years specified (i.e., {}). Will be discarded in output.".format(nyears,min_years_with_obs))
                     
         print('Merged this many datapoints (can be multiple variables merged or multiple obs per day): {}'.format(tmp_nobs) )
 
+        # write some stats to terminal
+        print('')
+        print('Total number of stations with data:                        {}'.format(len(stations)))
+        print('Total number of stations with more than {} years with data: {}'.format(min_years_with_obs,nstations_with_enough_data))
+        print('Total number of observations across these stations:        {} (~{:.1f}/station)'.format(
+            np.sum([ len(json_all_stations[ii]['data_obs']) for ii in json_all_stations ]),
+            np.sum([ len(json_all_stations[ii]['data_obs']) for ii in json_all_stations ])/nstations_with_enough_data))
+
+        # write merge step total counts with names
+        print('')
+        print('Number of datapoints after merge steps:')
+        for inmergestep_name,nmergestep_name in enumerate(nmergestep_names):
+            print('{:>15s}: {:110s}: {:>8d} ({:>4.1f}%)'.format(nmergestep_name.split(':')[0],
+                                                                    nmergestep_name.split(':')[1],
+                                                                    nmergestep_vals[inmergestep_name],
+                                                                    nmergestep_vals[inmergestep_name]*100.0/nmergestep_vals[0]))
+
+        # print distribution of datapoints across org types and filters
+        print('')
+        print('Number of datapoints after each merge step per org-type:')
+        for org_type in org_types:
+            print('  {:>22s}: {}'.format(org_type,nmergestep_vals_org_types[org_type]))
+        print('  {:>22s}: {}'.format('TOTAL',nmergestep_vals))
+        filename_stats = os.path.join('..','data','step_3_merged_data',subfoldername,"{}_min-years-{}_stats.json".format(nutrient_type.replace(' ','-'),min_years_with_obs))
+        nmergestep_vals_org_types['total'] = nmergestep_vals
+        with open(filename_stats, 'w', encoding='utf-8') as ff:
+            json.dump(nmergestep_vals_org_types, ff, ensure_ascii=False, indent=4)
+        print("Wrote data to: {}".format(filename_stats))
+        
+        # write merged data
         if do_JSON:
 
             filename = os.path.join(data_subfoldername_out,'daily_concentration_{}_min-years-{}.json'.format(nutrient_type.replace(' ','-'),min_years_with_obs))
@@ -429,10 +594,4 @@ if do_JSON:
 
             print('Wrote: {}'.format(filename))
 
-        print('')
-        print('Total number of stations with data:                        {}'.format(len(stations)))
-        print('Total number of stations with more than {} years with data: {}'.format(min_years_with_obs,nstations_with_enough_data))
-        print('Total number of observations across these stations:        {} (~{:.1f}/station)'.format(
-            np.sum([ len(json_all_stations[ii]['data_obs']) for ii in json_all_stations ]),
-            np.sum([ len(json_all_stations[ii]['data_obs']) for ii in json_all_stations ])/nstations_with_enough_data))
 
