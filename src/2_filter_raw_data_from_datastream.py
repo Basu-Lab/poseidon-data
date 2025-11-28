@@ -368,7 +368,7 @@ for variable in variables:
         else:
             idx = MonitoringLocationType_types_all.index(idata_loc['MonitoringLocationType'])
             MonitoringLocationType_count[idx] += 1
-    print("MonitoringLocationType_count:")
+    print("MonitoringLocationType_count (stations):")
     for ii in range(len(MonitoringLocationType_count)):
         if (MonitoringLocationType_count[ii] > 0):
             print("   {:20s}: {:6d} ({:3.1f}%)".format(MonitoringLocationType_types_all[ii],MonitoringLocationType_count[ii],MonitoringLocationType_count[ii]/np.sum(MonitoringLocationType_count)*100.))
@@ -576,6 +576,8 @@ for variable in variables:
         count_stations_w_obs = 0
         count_filter_type = np.array([ 0 for jj in range(len(ResultSampleFraction_types)) ])
         count_detection_cond_type = np.array([ 0 for jj in range(len(ResultDetectionCondition_types)) ])
+
+        MonitoringLocationType_count = [ 0 for ii in range(len(MonitoringLocationType_types_all)) ]
 
         iiqrs = [1,2,3,4,5,6,7,8,9,10,20,30,50]
         iqr_to_apply = 6
@@ -859,6 +861,13 @@ for variable in variables:
 
             # filter 9: make sure MonitoringLocationType is one of the specified ones (i.e., 'River/Stream')
             station_info = [ [ ii for ii in data_loc['value'] if ii['Id'] == jj['LocationId'] ] for jj in only_data_with_obs_istation8 ]
+
+            # count number of datapoints in various location groups (before filtering)
+            idx = [ MonitoringLocationType_types_all.index(ss[0]['MonitoringLocationType']) for ss in station_info ]
+            for iidx in idx:
+                MonitoringLocationType_count[iidx] += 1
+            # print('MonitoringLocationType_count: {}'.format(MonitoringLocationType_count))
+            
             idx = [ ss[0]['MonitoringLocationType'] in MonitoringLocationType_types for ss in station_info ]
             only_data_with_obs_istation9 = list(np.array(only_data_with_obs_istation8)[idx])
             ifilter += 1
@@ -1100,6 +1109,11 @@ for variable in variables:
         if np.sum(count_detection_cond_type) != nfilter_vals[1]:
             raise ValueError('Missing some ResultDetectionCondition')
 
+        print("MonitoringLocationType_count (observations) before filtering for only river/stream (filter 9):")
+        for ii in range(len(MonitoringLocationType_count)):
+            if (MonitoringLocationType_count[ii] > 0):
+                print("   {:20s}: {:6d} ({:3.1f}%)".format(MonitoringLocationType_types_all[ii],MonitoringLocationType_count[ii],MonitoringLocationType_count[ii]/np.sum(MonitoringLocationType_count)*100.))
+
         # print distribution of datapoints across org types and filters
         print('')
         print('Number of datapoints after each filter per org-type:')
@@ -1117,7 +1131,7 @@ for variable in variables:
         print('')
         print("Wrote data to: {}".format(filename))
 
-        # stop
+        #stop
         
 
 
