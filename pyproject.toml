@@ -1,0 +1,19 @@
+[project]
+name = "datastream"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "datastream-py",
+    "matplotlib>=3.10.9",
+    "mcplot>=2.2",
+    "numpy>=2.4.6",
+    "pandas>=3.0.3",
+    "pymannkendall>=1.4.3",
+    "requests>=2.34.2",
+    "scipy>=1.17.1",
+]
+
+[tool.uv.sources]
+datastream-py = { git = "https://github.com/datastreamapp/datastream-py" }
