@@ -65,10 +65,9 @@ import pymannkendall as mk     # some modifications, i.e,
 #                              #    (d) use ACF calulation that allows for missing values in Hamed-Rao
 #                              # code: /Users/julemai/.pyenv/versions/3.11.9/envs/env-3.11.9/lib/python3.11/site-packages/pymannkendall/pymannkendall.py
 
-import color                            # in lib/
-from brewer        import get_brewer    # in lib/
-from str2tex       import str2tex       # in lib/
-
+from mcplot import color
+from mcplot import str2tex
+from mcplot.color import get_cmap as get_brewer
 
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
