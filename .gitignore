@@ -1,5 +1,9 @@
-# MacOS files
+# Miscelleanous
 **.DS_Store
+notebooks/*
+
+# Ignore data files
+*.csv
 
 # some screenshots
 data/step_2_filtered_data/*.png
