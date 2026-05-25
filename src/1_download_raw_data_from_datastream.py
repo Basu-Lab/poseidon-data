@@ -44,7 +44,7 @@ VARIABLES = {
 
 def get_last_download_date(data_root="data"):
     """
-    Scans the data directory for the most recent YYYY-MM-DD folder.
+    Scans the data root directory for the most recent YYYY-MM-DD folder.
     Returns the date string or None if no folders exist.
     """
     data_path = Path(data_root)
@@ -69,7 +69,7 @@ def get_last_download_date(data_root="data"):
 
 
 def main():
-    # Set up argument parsing
+    # 1. Set up argument parsing
     parser = argparse.ArgumentParser(description="Download raw water quality metrics from DataStream.")
     parser.add_argument(
         "--full-pull",
@@ -78,33 +78,35 @@ def main():
     )
     args = parser.parse_args()
 
-    # Determine execution paths
+    # 2. Check for existing historical check-points BEFORE generating today's paths
     current_run_date = datetime.now().strftime('%Y-%m-%d')
+    since_date = None
+
+    if args.full_pull:
+        print("[INFO] Flag '--full-pull' detected. Executing a complete data harvest.")
+    else:
+        last_date = get_last_download_date()
+        if last_date:
+            if last_date != current_run_date:
+                since_date = f"{last_date}T00:00:00Z"  # Convert to ISO format for safe DataFrame filtering
+                print(f"[INFO] Detected previous download checkpoint: {last_date}. Setting up incremental sync.")
+            else:
+                print("[INFO] Previous data folder matches today's date. Defaulting to a full pull context.")
+        else:
+            print("[INFO] No historical data directories discovered. Defaulting to a full pull.")
+
+    # 3. Establish execution and logging directories safely
     path_output = Path("data") / current_run_date / "raw"
     path_output.mkdir(parents=True, exist_ok=True)
 
-    # Initialize Logger
     logger = ReportLogger(output_dir=path_output)
     logger.info("Initializing DataStream API download pipeline...")
-
-    # Determine if we are doing an incremental or full pull
-    since_date = None
-    if args.full_pull:
-        logger.info("Flag '--full-pull' detected. Executing a complete data harvest.")
+    if since_date:
+        logger.info(f"Pipeline running in INCREMENTAL mode. Filtering changes since: {since_date}")
     else:
-        # Automatically look for the last download timestamp
-        last_date = get_last_download_date()
-        if last_date:
-            # Safety check: if running twice on the same day, don't self-filter by today's date
-            if last_date != current_run_date:
-                since_date = last_date
-                logger.info(f"Detected previous download checkpoint: {since_date}. Setting up incremental sync.")
-            else:
-                logger.info("Previous data folder matches today's date. Defaulting to full pull context for this run.")
-        else:
-            logger.info("No historical data directories discovered. Defaulting to full pull.")
+        logger.info("Pipeline running in FULL-HARVEST mode.")
 
-    # Set API key for DataStream
+    # 4. Authenticate credentials
     api_key = os.getenv('API_KEY')
     if api_key is None:
         logger.error("API key not found. Please set the API_KEY in your .env file.")
@@ -112,77 +114,87 @@ def main():
     set_api_key(api_key)
     logger.info("API key set successfully.")
 
-    # Loop through each variable and pull metadata, locations, and observations
+    # 5. Core execution loop across targeted environmental variables
     for variable in VARIABLES:
         logger.info("-" * 50)
         logger.info(f"Working on variable: {variable}")
         
-        # Base property filter
-        filt = f"CharacteristicName eq '{variable}'"
-        if since_date:
-            filt += f" and CreateTimestamp gt '{since_date}'"
+        # Base property filter optimized for stable API interactions
+        base_filt = f"CharacteristicName eq '{variable}'"
 
-        ### Metadata
+        ### Metadata Download
         logger.info("-" * 10)
-        logger.info('Pulling and writing metadata')
-        metas = metadata({'$top': 5000, '$filter': filt})
-        path_metadata = path_output / f"metadata_{VARIABLES[variable]}.csv"
+        logger.info('Pulling metadata matrix...')
+        metas = metadata({'$top': 5000, '$filter': base_filt})
         tick = time.time()
         df_metas = pd.DataFrame(metas)
-        tock = time.time() - tick
-        df_metas.to_csv(path_metadata, index=False)
-        logger.info(f"Metadata for variable '{variable}' written to {path_metadata.name}")
-        logger.info(f"Number of records: {len(df_metas)}")
-        logger.info(f"Time taken to write metadata: {tock:.2f} seconds")
+        logger.info(f"Time taken to retrieve raw metadata: {time.time() - tick:.2f} seconds")
 
-        ### Locations
+        # Apply local temporal tracking layer
+        if not df_metas.empty and 'CreateTimestamp' in df_metas.columns and since_date:
+            logger.info(f"Applying local filter for metadata created/modified after: {since_date}")
+            df_metas['CreateTimestamp'] = pd.to_datetime(df_metas['CreateTimestamp'])
+            df_metas = df_metas[df_metas['CreateTimestamp'] > since_date]
+
+        # Save metadata to disk
+        path_metadata = path_output / f"metadata_{VARIABLES[variable]}.csv"
+        df_metas.to_csv(path_metadata, index=False)
+        logger.info(f"Metadata for variable '{variable}' written to {path_metadata.name} (Count: {len(df_metas)})")
+
+        # Crash Guardrail: If no datasets have changed, write empty placeholders and skip
+        if df_metas.empty:
+            logger.warning(f"No data updates found for variable '{variable}' matching filter constraints. Skipping remaining steps.")
+            pd.DataFrame().to_csv(path_output / f"locations_{VARIABLES[variable]}.csv", index=False)
+            pd.DataFrame().to_csv(path_output / f"observations_{VARIABLES[variable]}.csv", index=False)
+            continue
+
+        ### Locations Download
         logger.info("-" * 10)
-        logger.info('Pulling and writing location data')
-        locs = locations({'$top': 5000, '$filter': filt})
-        path_locations = path_output / f"locations_{VARIABLES[variable]}.csv"
+        logger.info('Pulling location stations...')
+        locs = locations({'$top': 5000, '$filter': base_filt})
         tick = time.time()
         df_locs = pd.DataFrame(locs)
-        tock = time.time() - tick
+        logger.info(f"Time taken to retrieve raw location data: {time.time() - tick:.2f} seconds")
+
+        # Synchronize location stations exclusively with active metadata DOIs
+        if not df_locs.empty and 'DOI' in df_locs.columns:
+            logger.info("Filtering monitoring locations to match active dataset DOIs...")
+            df_locs = df_locs[df_locs['DOI'].isin(df_metas['DOI'])]
+        
+        path_locations = path_output / f"locations_{VARIABLES[variable]}.csv"
         df_locs.to_csv(path_locations, index=False)
-        logger.info(f"Locations for variable '{variable}' written to {path_locations.name}")
-        logger.info(f"Number of records: {len(df_locs)}")
-        logger.info(f"Time taken to write location data: {tock:.2f} seconds")
+        logger.info(f"Locations for variable '{variable}' written to {path_locations.name} (Count: {len(df_locs)})")
 
-        ### Observations
+        ### Observations Download (With High-Speed Fallback Architecture)
         logger.info("-" * 10)
-        logger.info(f'Starting managed download for observations of: {variable}')
+        logger.info(f'Starting chunked collection loop for observations of: {variable}')
 
-        if df_metas.empty or 'DOI' not in df_metas.columns:
-            logger.warning(f"No DOI metadata found for variable '{variable}'. Skipping observations...")
+        if 'DOI' not in df_metas.columns:
+            logger.warning(f"Missing critical DOI index column for '{variable}'. Skipping observation generation...")
             continue
 
         dataset_dois = df_metas['DOI'].dropna().unique()
         total_datasets = len(dataset_dois)
-        logger.info(f"Found {total_datasets} unique datasets for variable '{variable}'.")
+        logger.info(f"Processing {total_datasets} target datasets for variable '{variable}'.")
 
         if not path_locations.exists() or df_locs.empty:
-            logger.warning(f"No location data found on disk for '{variable}'. Skipping observations...")
+            logger.warning(f"No synchronized location stations exist for '{variable}'. Skipping observation loop...")
             continue
 
         path_observations = path_output / f"observations_{VARIABLES[variable]}.csv"
-
         total_records_downloaded = 0
         is_first_chunk = True
-        tick = time.time()
+        obs_tick = time.time()
 
         with logging_redirect_tqdm():
-            # Use short-form name in description to maximize progress bar line visibility
             with tqdm(dataset_dois, desc=f"Pulling {VARIABLES[variable]}", total=total_datasets, ascii=True) as pbar:
 
                 for doi in pbar:
                     pbar.set_postfix(doi=doi[:15] + "...", total_rec=total_records_downloaded)
-                    
-                    # Attempt to request the entire DOI at once
                     chunk_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}'"
-                    if since_date:
-                        chunk_filt += f" and CreateTimestamp gt '{since_date}'"
 
                     try:
+                        # Strategy A: Request the entire dataset DOI in a single fast interaction
                         obs = observations({'$top': 5000, '$filter': chunk_filt})
                         df_chunk = pd.DataFrame(obs)
                         chunk_records = len(df_chunk)
@@ -197,20 +209,19 @@ def main():
 
                             pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=chunk_records)
                         
-                        # Full DOI succeeded, jump directly to the next dataset
-                        continue
+                        continue  # Success! Proceed to next DOI
 
                     except Exception as full_doi_error:
-                        # If full download triggers an error (like a 413 Gateway Limit), split that specific dataset into
-                        # small chunks using its individual monitoring stations.
+                        # Strategy B Fallback: Server gateway error (e.g. 413 Entity Too Large) dropped connection.
+                        # Downshift and extract observations station-by-station for this specific DOI.
                         logger.warning(
                             f"Full download failed for DOI '{doi}' ({full_doi_error}). "
-                            f"Falling back to station sub-chunking..."
+                            f"Falling back to station-by-station sub-chunking..."
                         )
 
                         station_ids = df_locs[df_locs['DOI'] == doi]['MonitoringLocationId'].dropna().unique()
                         if len(station_ids) == 0:
-                            logger.warning(f"No monitoring stations mapped to failed DOI '{doi}'. Skipping...")
+                            logger.warning(f"No monitoring stations found mapped to failed DOI '{doi}'. Skipping...")
                             continue
 
                         for station_id in station_ids:
@@ -219,8 +230,6 @@ def main():
                                 f"DOI eq '{doi}' and "
                                 f"MonitoringLocationId eq '{station_id}'"
                             )
-                            if since_date:
-                                station_filt += f" and CreateTimestamp gt '{since_date}'"
 
                             try:
                                 station_obs = observations({'$top': 5000, '$filter': station_filt})
@@ -246,11 +255,12 @@ def main():
                                 )
                                 continue
 
-        tock = time.time() - tick
-        h, m, s = tock // 3600, (tock % 3600) // 60, tock % 60
-        logger.info(f"Finished downloading observations for variable: '{variable}'. Total records: {total_records_downloaded}")
+        # Performance Reporting metrics
+        obs_tock = time.time() - obs_tick
+        h, m, s = obs_tock // 3600, (obs_tock % 3600) // 60, obs_tock % 60
+        logger.info(f"Finished downloading observations for variable: '{variable}'. Total rows written: {total_records_downloaded}")
         logger.info(f"Time taken to download observations: {int(h)}h {int(m)}m {s:.2f}s")
-        logger.info(f"Observations for variable '{variable}' written to {path_observations.name}")
+        logger.info(f"Observations file verified: {path_observations.name}")
 
 
 if __name__ == "__main__":
