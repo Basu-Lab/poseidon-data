@@ -104,7 +104,7 @@ def main():
     if since_date:
         logger.info(f"Pipeline running in INCREMENTAL mode. Filtering changes since: {since_date}")
     else:
-        logger.info("Pipeline running in FULL-HARVEST mode.")
+        logger.info("Pipeline running in FULL-DOWNLOAD mode.")
 
     # 4. Authenticate credentials
     api_key = os.getenv('API_KEY')
@@ -122,7 +122,7 @@ def main():
         # Base property filter optimized for stable API interactions
         base_filt = f"CharacteristicName eq '{variable}'"
 
-        ### Metadata Download
+        ### Metadata
         logger.info("-" * 10)
         logger.info('Pulling metadata matrix...')
         metas = metadata({'$top': 5000, '$filter': base_filt})
@@ -136,19 +136,17 @@ def main():
             df_metas['CreateTimestamp'] = pd.to_datetime(df_metas['CreateTimestamp'])
             df_metas = df_metas[df_metas['CreateTimestamp'] > since_date]
 
+        # If metadata is empty after filtering, log and skip to next variable
+        if df_metas.empty:
+            logger.warning(f"No metadata records found for variable '{variable}' after applying temporal filter. Skipping...")
+            continue
+
         # Save metadata to disk
         path_metadata = path_output / f"metadata_{VARIABLES[variable]}.csv"
         df_metas.to_csv(path_metadata, index=False)
         logger.info(f"Metadata for variable '{variable}' written to {path_metadata.name} (Count: {len(df_metas)})")
 
-        # Crash Guardrail: If no datasets have changed, write empty placeholders and skip
-        if df_metas.empty:
-            logger.warning(f"No data updates found for variable '{variable}' matching filter constraints. Skipping remaining steps.")
-            pd.DataFrame().to_csv(path_output / f"locations_{VARIABLES[variable]}.csv", index=False)
-            pd.DataFrame().to_csv(path_output / f"observations_{VARIABLES[variable]}.csv", index=False)
-            continue
-
-        ### Locations Download
+        ### Locations
         logger.info("-" * 10)
         logger.info('Pulling location stations...')
         locs = locations({'$top': 5000, '$filter': base_filt})
@@ -165,7 +163,7 @@ def main():
         df_locs.to_csv(path_locations, index=False)
         logger.info(f"Locations for variable '{variable}' written to {path_locations.name} (Count: {len(df_locs)})")
 
-        ### Observations Download (With High-Speed Fallback Architecture)
+        ### Observations
         logger.info("-" * 10)
         logger.info(f'Starting chunked collection loop for observations of: {variable}')
 
