@@ -12,23 +12,25 @@ Metadata:
     Maintainer: Manuel Álvarez Chaves (since May 22, 2026)
 """
 
-from datastream_py import set_api_key, locations, metadata, observations
-import pandas as pd
+import argparse
 import os
-from datetime import datetime
-from dotenv import load_dotenv
-from pathlib import Path
-from utils.logger import ReportLogger
+import re
 import time
+from datetime import datetime
+from pathlib import Path
+from dotenv import load_dotenv
+import pandas as pd
+from datastream_py import set_api_key, locations, metadata, observations
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
+from utils.logger import ReportLogger
 
 load_dotenv()
 
 # List of variables to pull from DataStream
 # {Variable name in DataStream: variable name for file naming}
 VARIABLES = {
-    "Soluble Reactive Phosphorus (SRP)" : 'soluble-reactive-phosphorus-srp',
+    "Soluble Reactive Phosphorus (SRP)": 'soluble-reactive-phosphorus-srp',
     "Orthophosphate": 'orthophosphate',
     "Total Phosphorus, mixed forms": 'total-phosphorus-mixed-forms',
     "Inorganic nitrogen (ammonia, nitrate and nitrite)": 'inorganic-nitrogen-ammonia-nitrate-and-nitrite',
@@ -40,13 +42,67 @@ VARIABLES = {
 }
 
 
+def get_last_download_date(data_root="data"):
+    """
+    Scans the data directory for the most recent YYYY-MM-DD folder.
+    Returns the date string or None if no folders exist.
+    """
+    data_path = Path(data_root)
+    if not data_path.exists():
+        return None
+
+    # Regex to match YYYY-MM-DD format exactly
+    date_pattern = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+    # Find all matching directory names
+    existing_dates = [
+        d.name for d in data_path.iterdir()
+        if d.is_dir() and date_pattern.match(d.name)
+    ]
+
+    if not existing_dates:
+        return None
+
+    # Sorting strings formatted as YYYY-MM-DD sorts them chronologically
+    existing_dates.sort()
+    return existing_dates[-1]
+
+
 def main():
-    # Create the output folder
-    path_output = Path("data") / f"{datetime.now().strftime('%Y-%m-%d')}" / "raw"
+    # Set up argument parsing
+    parser = argparse.ArgumentParser(description="Download raw water quality metrics from DataStream.")
+    parser.add_argument(
+        "--full-pull",
+        action="store_true",
+        help="Skip checking local directories and download the entire historical dataset from scratch."
+    )
+    args = parser.parse_args()
+
+    # Determine execution paths
+    current_run_date = datetime.now().strftime('%Y-%m-%d')
+    path_output = Path("data") / current_run_date / "raw"
     path_output.mkdir(parents=True, exist_ok=True)
 
-    # Create a logger instance
+    # Initialize Logger
     logger = ReportLogger(output_dir=path_output)
+    logger.info("Initializing DataStream API download pipeline...")
+
+    # Determine if we are doing an incremental or full pull
+    since_date = None
+    if args.full_pull:
+        logger.info("Flag '--full-pull' detected. Executing a complete data harvest.")
+    else:
+        # Automatically look for the last download timestamp
+        last_date = get_last_download_date()
+        if last_date:
+            # Safety check: if running twice on the same day, don't self-filter by today's date
+            if last_date != current_run_date:
+                since_date = last_date
+                logger.info(f"Detected previous download checkpoint: {since_date}. Setting up incremental sync.")
+            else:
+                logger.info("Previous data folder matches today's date. Defaulting to full pull context for this run.")
+        else:
+            logger.info("No historical data directories discovered. Defaulting to full pull.")
 
     # Set API key for DataStream
     api_key = os.getenv('API_KEY')
@@ -60,8 +116,12 @@ def main():
     for variable in VARIABLES:
         logger.info("-" * 50)
         logger.info(f"Working on variable: {variable}")
-        filt = f"CharacteristicName eq '{variable}'"
         
+        # Base property filter
+        filt = f"CharacteristicName eq '{variable}'"
+        if since_date:
+            filt += f" and CreateTimestamp gt '{since_date}'"
+
         ### Metadata
         logger.info("-" * 10)
         logger.info('Pulling and writing metadata')
@@ -89,11 +149,9 @@ def main():
         logger.info(f"Time taken to write location data: {tock:.2f} seconds")
 
         ### Observations
-        # Observations can be very large, so we will pull them in chunks based on unique DOIs from the metadata
         logger.info("-" * 10)
-        logger.info(f'Starting chunked download for observations of: {variable}')
+        logger.info(f'Starting managed download for observations of: {variable}')
 
-        # Get unique DOIs from the metadata we just pulled
         if df_metas.empty or 'DOI' not in df_metas.columns:
             logger.warning(f"No DOI metadata found for variable '{variable}'. Skipping observations...")
             continue
@@ -102,47 +160,98 @@ def main():
         total_datasets = len(dataset_dois)
         logger.info(f"Found {total_datasets} unique datasets for variable '{variable}'.")
 
+        if not path_locations.exists() or df_locs.empty:
+            logger.warning(f"No location data found on disk for '{variable}'. Skipping observations...")
+            continue
+
         path_observations = path_output / f"observations_{VARIABLES[variable]}.csv"
+
         total_records_downloaded = 0
         is_first_chunk = True
         tick = time.time()
 
-        # Looping through each DOI to pull observations in chunks and write to CSV
         with logging_redirect_tqdm():
-            pbar = tqdm(dataset_dois, desc=f"Downloading {variable}...", total=total_datasets, ascii=True)
+            # Use short-form name in description to maximize progress bar line visibility
+            with tqdm(dataset_dois, desc=f"Pulling {VARIABLES[variable]}", total=total_datasets, ascii=True) as pbar:
 
-            for doi in pbar:
-                pbar.set_postfix(doi=doi[:15] + "...", total_rec=total_records_downloaded)
-                chunk_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}'"
+                for doi in pbar:
+                    pbar.set_postfix(doi=doi[:15] + "...", total_rec=total_records_downloaded)
+                    
+                    # Attempt to request the entire DOI at once
+                    chunk_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}'"
+                    if since_date:
+                        chunk_filt += f" and CreateTimestamp gt '{since_date}'"
 
-                try:
-                    obs = observations({'$top': 5000, '$filter': chunk_filt}) # Pull observations
-                    df_chunk = pd.DataFrame(obs)
-                    chunk_records = len(df_chunk)
+                    try:
+                        obs = observations({'$top': 5000, '$filter': chunk_filt})
+                        df_chunk = pd.DataFrame(obs)
+                        chunk_records = len(df_chunk)
 
-                    if chunk_records == 0:
+                        if chunk_records > 0:
+                            total_records_downloaded += chunk_records
+                            if is_first_chunk:
+                                df_chunk.to_csv(path_observations, index=False, mode='w')
+                                is_first_chunk = False
+                            else:
+                                df_chunk.to_csv(path_observations, index=False, mode='a', header=False)
+
+                            pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=chunk_records)
+                        
+                        # Full DOI succeeded, jump directly to the next dataset
                         continue
 
-                    total_records_downloaded += chunk_records
+                    except Exception as full_doi_error:
+                        # If full download triggers an error (like a 413 Gateway Limit), split that specific dataset into
+                        # small chunks using its individual monitoring stations.
+                        logger.warning(
+                            f"Full download failed for DOI '{doi}' ({full_doi_error}). "
+                            f"Falling back to station sub-chunking..."
+                        )
 
-                    if is_first_chunk:
-                        df_chunk.to_csv(path_observations, index=False, mode='w')
-                        is_first_chunk = False
-                    else:
-                        df_chunk.to_csv(path_observations, index=False, mode='a', header=False)
+                        station_ids = df_locs[df_locs['DOI'] == doi]['MonitoringLocationId'].dropna().unique()
+                        if len(station_ids) == 0:
+                            logger.warning(f"No monitoring stations mapped to failed DOI '{doi}'. Skipping...")
+                            continue
 
-                    pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=chunk_records)
+                        for station_id in station_ids:
+                            station_filt = (
+                                f"CharacteristicName eq '{variable}' and "
+                                f"DOI eq '{doi}' and "
+                                f"MonitoringLocationId eq '{station_id}'"
+                            )
+                            if since_date:
+                                station_filt += f" and CreateTimestamp gt '{since_date}'"
 
-                except Exception as e:
-                    logger.error(f"Error downloading observations for DOI '{doi}': {e}")
-                    continue
-        
-        # Calculate total time taken for downloading observationss
+                            try:
+                                station_obs = observations({'$top': 5000, '$filter': station_filt})
+                                df_station = pd.DataFrame(station_obs)
+                                station_records = len(df_station)
+
+                                if station_records == 0:
+                                    continue
+
+                                total_records_downloaded += station_records
+
+                                if is_first_chunk:
+                                    df_station.to_csv(path_observations, index=False, mode='w')
+                                    is_first_chunk = False
+                                else:
+                                    df_station.to_csv(path_observations, index=False, mode='a', header=False)
+
+                                pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=station_records)
+
+                            except Exception as station_error:
+                                logger.error(
+                                    f"Critical error at Station '{station_id}' inside DOI '{doi}': {station_error}"
+                                )
+                                continue
+
         tock = time.time() - tick
         h, m, s = tock // 3600, (tock % 3600) // 60, tock % 60
         logger.info(f"Finished downloading observations for variable: '{variable}'. Total records: {total_records_downloaded}")
         logger.info(f"Time taken to download observations: {int(h)}h {int(m)}m {s:.2f}s")
         logger.info(f"Observations for variable '{variable}' written to {path_observations.name}")
+
 
 if __name__ == "__main__":
     main()
