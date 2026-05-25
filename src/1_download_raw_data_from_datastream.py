@@ -56,6 +56,7 @@ def main():
     set_api_key(api_key)
     logger.info("API key set successfully.")
 
+    # Loop through each variable and pull metadata, locations, and observations
     for variable in VARIABLES:
         logger.info("-" * 50)
         logger.info(f"Working on variable: {variable}")
@@ -88,6 +89,7 @@ def main():
         logger.info(f"Time taken to write location data: {tock:.2f} seconds")
 
         ### Observations
+        # Observations can be very large, so we will pull them in chunks based on unique DOIs from the metadata
         logger.info("-" * 10)
         logger.info(f'Starting chunked download for observations of: {variable}')
 
@@ -101,10 +103,11 @@ def main():
         logger.info(f"Found {total_datasets} unique datasets for variable '{variable}'.")
 
         path_observations = path_output / f"observations_{VARIABLES[variable]}.csv"
-
         total_records_downloaded = 0
         is_first_chunk = True
         tick = time.time()
+
+        # Looping through each DOI to pull observations in chunks and write to CSV
         with logging_redirect_tqdm():
             pbar = tqdm(dataset_dois, desc=f"Downloading {variable}...", total=total_datasets, ascii=True)
 
@@ -113,13 +116,14 @@ def main():
                 chunk_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}'"
 
                 try:
-                    obs = observations({'$top': 5000, '$filter': chunk_filt})
+                    obs = observations({'$top': 5000, '$filter': chunk_filt}) # Pull observations
                     df_chunk = pd.DataFrame(obs)
                     chunk_records = len(df_chunk)
-                    total_records_downloaded += chunk_records
 
                     if chunk_records == 0:
                         continue
+
+                    total_records_downloaded += chunk_records
 
                     if is_first_chunk:
                         df_chunk.to_csv(path_observations, index=False, mode='w')
@@ -132,8 +136,8 @@ def main():
                 except Exception as e:
                     logger.error(f"Error downloading observations for DOI '{doi}': {e}")
                     continue
-            pbar.close()
         
+        # Calculate total time taken for downloading observationss
         tock = time.time() - tick
         h, m, s = tock // 3600, (tock % 3600) // 60, tock % 60
         logger.info(f"Finished downloading observations for variable: '{variable}'. Total records: {total_records_downloaded}")
