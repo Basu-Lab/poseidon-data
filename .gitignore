@@ -1,6 +1,7 @@
 # Miscelleanous
 **.DS_Store
 notebooks/*
+**.bak
 
 # Ignore data files
 *.csv
