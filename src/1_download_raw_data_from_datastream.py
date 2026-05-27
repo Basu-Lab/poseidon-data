@@ -13,6 +13,7 @@ Metadata:
 """
 
 import argparse
+import gc
 import os
 import re
 import time
@@ -169,14 +170,21 @@ def main():
 
         if 'DOI' not in df_metas.columns:
             logger.warning(f"Missing critical DOI index column for '{variable}'. Skipping observation generation...")
+            del df_metas, df_locs # Free memory
+            gc.collect()
             continue
 
         dataset_dois = df_metas['DOI'].dropna().unique()
         total_datasets = len(dataset_dois)
         logger.info(f"Processing {total_datasets} target datasets for variable '{variable}'.")
 
+        del df_metas # Free memory
+        gc.collect()
+
         if not path_locations.exists() or df_locs.empty:
             logger.warning(f"No synchronized location stations exist for '{variable}'. Skipping observation loop...")
+            del df_locs # Free memory
+            gc.collect()
             continue
 
         path_observations = path_output / f"observations_{VARIABLES[variable]}.csv"
@@ -206,7 +214,7 @@ def main():
                                 df_chunk.to_csv(path_observations, index=False, mode='a', header=False)
 
                             pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=chunk_records)
-                        
+                        del df_chunk # Free memory
                         continue  # Success! Proceed to next DOI
 
                     except Exception as full_doi_error:
@@ -217,7 +225,7 @@ def main():
                             f"Falling back to station-by-station sub-chunking..."
                         )
 
-                        station_ids = df_locs[df_locs['DOI'] == doi]['MonitoringLocationId'].dropna().unique()
+                        station_ids = df_locs[df_locs['DOI'] == doi]['Id'].dropna().unique()
                         if len(station_ids) == 0:
                             logger.warning(f"No monitoring stations found mapped to failed DOI '{doi}'. Skipping...")
                             continue
@@ -226,7 +234,7 @@ def main():
                             station_filt = (
                                 f"CharacteristicName eq '{variable}' and "
                                 f"DOI eq '{doi}' and "
-                                f"MonitoringLocationId eq '{station_id}'"
+                                f"LocationId eq '{station_id}'"
                             )
 
                             try:
@@ -246,12 +254,17 @@ def main():
                                     df_station.to_csv(path_observations, index=False, mode='a', header=False)
 
                                 pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=station_records)
+                                
+                                del df_station # Free memory
 
                             except Exception as station_error:
                                 logger.error(
                                     f"Critical error at Station '{station_id}' inside DOI '{doi}': {station_error}"
                                 )
                                 continue
+            
+        del df_locs # Free memory
+        gc.collect()
 
         # Performance Reporting metrics
         obs_tock = time.time() - obs_tick
