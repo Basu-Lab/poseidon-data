@@ -31,15 +31,16 @@ load_dotenv()
 # List of variables to pull from DataStream
 # {Variable name in DataStream: variable name for file naming}
 VARIABLES = {
-    "Soluble Reactive Phosphorus (SRP)": 'soluble-reactive-phosphorus-srp',
-    "Orthophosphate": 'orthophosphate',
-    "Total Phosphorus, mixed forms": 'total-phosphorus-mixed-forms',
-    "Inorganic nitrogen (ammonia, nitrate and nitrite)": 'inorganic-nitrogen-ammonia-nitrate-and-nitrite',
-    "Organic Nitrogen": 'organic-nitrogen',
+    # "Inorganic nitrogen (ammonia, nitrate and nitrite)": 'inorganic-nitrogen-ammonia-nitrate-and-nitrite',
+    # "Inorganic nitrogen (nitrate and nitrite)": 'inorganic-nitrogen-nitrate-and-nitrite',
+    # "Nitrate": 'nitrate',
+    # "Nitrite": 'nitrite',
+    # "Organic Nitrogen": 'organic-nitrogen',
+    # "Organic phosphorus": 'organic-phosphorus',
+    # "Orthophosphate": 'orthophosphate',
+    # "Soluble Reactive Phosphorus (SRP)": 'soluble-reactive-phosphorus-srp',
     "Total Nitrogen, mixed forms": 'total-nitrogen-mixed-forms',
-    "Nitrite": 'nitrite',
-    "Inorganic nitrogen (nitrate and nitrite)": 'inorganic-nitrogen-nitrate-and-nitrite',
-    "Nitrate": 'nitrate',
+    "Total Phosphorus, mixed forms": 'total-phosphorus-mixed-forms',
 }
 
 
@@ -114,6 +115,10 @@ def main():
         return
     set_api_key(api_key)
     logger.info("API key set successfully.")
+
+    # Define a default timeline range for the year-by-year chunking fallback
+    start_year = 1980
+    end_year = datetime.now().year
 
     # 5. Core execution loop across targeted environmental variables
     for variable in VARIABLES:
@@ -197,10 +202,13 @@ def main():
 
                 for doi in pbar:
                     pbar.set_postfix(doi=doi[:15] + "...", total_rec=total_records_downloaded)
+                    
+                    # =========================================================================
+                    # STRATEGY A: Request the entire dataset DOI in a single fast interaction
+                    # =========================================================================
                     chunk_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}'"
 
                     try:
-                        # Strategy A: Request the entire dataset DOI in a single fast interaction
                         obs = observations({'$top': 5000, '$filter': chunk_filt})
                         df_chunk = pd.DataFrame(obs)
                         chunk_records = len(df_chunk)
@@ -215,51 +223,47 @@ def main():
 
                             pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=chunk_records)
                         del df_chunk # Free memory
-                        continue  # Success! Proceed to next DOI
+                        continue  # Success! Proceed directly to next DOI
 
                     except Exception as full_doi_error:
-                        # Strategy B Fallback: Server gateway error (e.g. 413 Entity Too Large) dropped connection.
-                        # Downshift and extract observations station-by-station for this specific DOI.
+                        # =========================================================================
+                        # STRATEGY B FALLBACK: Full download failed (e.g. 413 or Timeout). 
+                        # Downshift and extract observations year-by-year for this DOI.
+                        # =========================================================================
                         logger.warning(
-                            f"Full download failed for DOI '{doi}' ({full_doi_error}). "
-                            f"Falling back to station-by-station sub-chunking..."
+                            f"Strategy A (Full DOI) failed for DOI '{doi}' ({full_doi_error}). "
+                            f"Falling back to Strategy B (Year-by-year chunking via ActivityStartYear)..."
                         )
 
-                        station_ids = df_locs[df_locs['DOI'] == doi]['Id'].dropna().unique()
-                        if len(station_ids) == 0:
-                            logger.warning(f"No monitoring stations found mapped to failed DOI '{doi}'. Skipping...")
-                            continue
-
-                        for station_id in station_ids:
-                            station_filt = (
+                        for year in range(start_year, end_year + 1):
+                            year_filt = (
                                 f"CharacteristicName eq '{variable}' and "
                                 f"DOI eq '{doi}' and "
-                                f"LocationId eq '{station_id}'"
+                                f"ActivityStartYear eq {year}"
                             )
 
                             try:
-                                station_obs = observations({'$top': 5000, '$filter': station_filt})
-                                df_station = pd.DataFrame(station_obs)
-                                station_records = len(df_station)
+                                year_obs = observations({'$top': 5000, '$filter': year_filt})
+                                df_year = pd.DataFrame(year_obs)
+                                year_records = len(df_year)
 
-                                if station_records == 0:
+                                if year_records == 0:
                                     continue
 
-                                total_records_downloaded += station_records
+                                total_records_downloaded += year_records
 
                                 if is_first_chunk:
-                                    df_station.to_csv(path_observations, index=False, mode='w')
+                                    df_year.to_csv(path_observations, index=False, mode='w')
                                     is_first_chunk = False
                                 else:
-                                    df_station.to_csv(path_observations, index=False, mode='a', header=False)
+                                    df_year.to_csv(path_observations, index=False, mode='a', header=False)
 
-                                pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=station_records)
-                                
-                                del df_station # Free memory
+                                pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=year_records)
+                                del df_year # Free memory
 
-                            except Exception as station_error:
+                            except Exception as year_error:
                                 logger.error(
-                                    f"Critical error at Station '{station_id}' inside DOI '{doi}': {station_error}"
+                                    f"Critical absolute failure at DOI '{doi}', Year {year}: {year_error}"
                                 )
                                 continue
             
