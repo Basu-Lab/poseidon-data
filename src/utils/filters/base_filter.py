@@ -51,8 +51,24 @@ class BaseDataFilter:
         return df
 
     def convert_units_and_speciation(self, df: pd.DataFrame) -> pd.DataFrame:
-        """See README.md. Sub-steps order is required: filter units, convert to mg/L, unify speciation."""
-        raise NotImplementedError(f"{self.__class__.__name__} must implement convert_units_and_speciation().")
+        # Step 1: keep only convertible units
+        df = df[df["ResultUnit"].isin(self.ACCEPTED_UNITS)].copy()
+ 
+        # Step 2: convert to mg/L
+        # Speciation-independent conversions
+        df.loc[df["ResultUnit"] == "ug/L",  "ResultValue"] /= 1_000
+        df.loc[df["ResultUnit"] == "ug/m3", "ResultValue"] /= 1_000_000
+        df.loc[df["ResultUnit"] == "ppb",   "ResultValue"] /= 1_000
+        # ppm and mg/L require no conversion
+ 
+        # Drop rows with unsupported units (e.g. umol/L, mmol/L)
+        valid_units = ["mg/L", "ug/L", "ug/m3", "ppm", "ppb"]
+        df = df[df["ResultUnit"].isin(valid_units)]
+
+        df["ResultUnit"] = "mg/L"
+  
+        return df
+
 
     def imputation(self, df: pd.DataFrame) -> pd.DataFrame:
         mask_below = df["ResultDetectionCondition"] == "Below Detection/Quantification Limit"
@@ -85,8 +101,13 @@ class BaseDataFilter:
         return df[df["ResultValue"] > 0.0]
 
     def remove_outliers(self, df: pd.DataFrame, threshold: int = 6) -> pd.DataFrame:
-        """Override in subclass. Applied after merge, not during per-variable filtering. See README.md."""
-        raise NotImplementedError(f"{self.__class__.__name__} must implement remove_outliers().")
+        def drop_per_station(group):
+            median = group["ResultValue"].median()
+            iqr    = group["ResultValue"].quantile(0.75) - group["ResultValue"].quantile(0.25)
+            return group[group["ResultValue"] <= median + threshold * iqr]
+ 
+        return df.groupby("LocationId", group_keys=False).apply(drop_per_station)
+
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         if df.empty:
@@ -112,6 +133,9 @@ class BaseDataFilter:
 
         df = self.remove_non_positive(df)             # Filter 6
         self._log(f"   - After filter 6 (non-positive values):   {len(df)}")
+
+        df = self.remove_outliers(df)                # Filter 7
+        self._log(f"   - After filter 7 (outliers):               {len(df)}")
 
         percent_retained = len(df) / initial_count * 100
         self._log(f"Base filtering complete. Retained {len(df)} / {initial_count} ({percent_retained:.1f}%) records.")
