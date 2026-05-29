@@ -1,1 +1,1 @@
-from .soluble_reactive_phosphorus_srp import SRPFilter
+from .p_filter import PhosphorusFilter
