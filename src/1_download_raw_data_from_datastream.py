@@ -227,45 +227,80 @@ def main():
 
                     except Exception as full_doi_error:
                         # =========================================================================
-                        # STRATEGY B FALLBACK: Full download failed (e.g. 413 or Timeout). 
-                        # Downshift and extract observations year-by-year for this DOI.
+                        # STRATEGY B FALLBACK: Full download failed. Downshift to Location-by-Location.
                         # =========================================================================
                         logger.warning(
                             f"Strategy A (Full DOI) failed for DOI '{doi}' ({full_doi_error}). "
-                            f"Falling back to Strategy B (Year-by-year chunking via ActivityStartYear)..."
+                            f"Falling back to Strategy B (Location-by-location chunking)..."
                         )
+                        
+                        # Isolate the location IDs mapped to this specific DOI
+                        doi_locations = df_locs[df_locs['DOI'] == doi]['Id'].dropna().unique()
+                        
+                        if len(doi_locations) == 0:
+                            logger.warning(f"No locations found in df_locs for DOI '{doi}'. Skipping...")
+                            continue
 
-                        for year in range(start_year, end_year + 1):
-                            year_filt = (
-                                f"CharacteristicName eq '{variable}' and "
-                                f"DOI eq '{doi}' and "
-                                f"ActivityStartYear eq {year}"
-                            )
-
+                        for loc_id in doi_locations:
+                            loc_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}' and LocationId eq '{loc_id}'"
+                            
                             try:
-                                year_obs = observations({'$top': 5000, '$filter': year_filt})
-                                df_year = pd.DataFrame(year_obs)
-                                year_records = len(df_year)
+                                loc_obs = observations({'$top': 5000, '$filter': loc_filt})
+                                df_loc_obs = pd.DataFrame(loc_obs)
+                                loc_records = len(df_loc_obs)
 
-                                if year_records == 0:
-                                    continue
+                                if loc_records > 0:
+                                    total_records_downloaded += loc_records
+                                    if is_first_chunk:
+                                        df_loc_obs.to_csv(path_observations, index=False, mode='w')
+                                        is_first_chunk = False
+                                    else:
+                                        df_loc_obs.to_csv(path_observations, index=False, mode='a', header=False)
 
-                                total_records_downloaded += year_records
-
-                                if is_first_chunk:
-                                    df_year.to_csv(path_observations, index=False, mode='w')
-                                    is_first_chunk = False
-                                else:
-                                    df_year.to_csv(path_observations, index=False, mode='a', header=False)
-
-                                pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=year_records)
-                                del df_year # Free memory
-
-                            except Exception as year_error:
-                                logger.error(
-                                    f"Critical absolute failure at DOI '{doi}', Year {year}: {year_error}"
+                                    pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=loc_records)
+                                del df_loc_obs # Free memory
+                            
+                            except Exception as loc_error:
+                                # =========================================================================
+                                # STRATEGY C FALLBACK: Location download failed. Downshift to Year-by-Year.
+                                # =========================================================================
+                                logger.warning(
+                                    f"Strategy B failed for Location '{loc_id}' within DOI '{doi}' ({loc_error}). "
+                                    f"Falling back to Strategy C (Year-by-year chunking via ActivityStartYear)..."
                                 )
-                                continue
+
+                                for year in range(start_year, end_year + 1):
+                                    year_filt = (
+                                        f"CharacteristicName eq '{variable}' and "
+                                        f"DOI eq '{doi}' and "
+                                        f"LocationId eq '{loc_id}' and "
+                                        f"ActivityStartYear eq {year}"
+                                    )
+
+                                    try:
+                                        year_obs = observations({'$top': 5000, '$filter': year_filt})
+                                        df_year = pd.DataFrame(year_obs)
+                                        year_records = len(df_year)
+
+                                        if year_records == 0:
+                                            continue
+
+                                        total_records_downloaded += year_records
+
+                                        if is_first_chunk:
+                                            df_year.to_csv(path_observations, index=False, mode='w')
+                                            is_first_chunk = False
+                                        else:
+                                            df_year.to_csv(path_observations, index=False, mode='a', header=False)
+
+                                        pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=year_records)
+                                        del df_year # Free memory
+
+                                    except Exception as year_error:
+                                        logger.error(
+                                            f"Critical absolute failure at DOI '{doi}', Location '{loc_id}', Year {year}: {year_error}"
+                                        )
+                                        continue
             
         del df_locs # Free memory
         gc.collect()
