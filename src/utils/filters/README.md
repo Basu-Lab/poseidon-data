@@ -93,8 +93,8 @@ Considering that there are operations that are similar, we can simplify the filt
     * `ResultValueType`: 'Blank Corrected', 'Calculated', 'Estimated', NaN
 
 ### 3. Reduce by location and time
-    * `MonitoringLocationType` == 'River/Stream'
-    * `ActivityStartDate` >= '1980-01-01'
+* `MonitoringLocationType` == 'River/Stream'
+* `ActivityStartDate` >= '1980-01-01'
 
 
 ### 4. Categorize based on species and convert units
@@ -115,8 +115,6 @@ Considering that there are operations that are similar, we can simplify the filt
 ### 5. Imputation
 * Checks `ResultDetectionCondition`, if 'Below Detection/Quantification Limit' or 0.0, the `ResultValue` field is set to the the value in the `ResultDetectionQuantitationLimitMeasure` field, and the `ResultUnit` field is set to the value in the `ResultDetectionQuantitationLimitUnit` field.
 * Drops anything with `ResultDetectionCondition` that is: 'Not Detected', 'Unable to Measure', 'Not Reported' or 'Detected Not Quantified'  is dropped.
-
-> NOTE: This is handled differently between the 'P' groups and the 'N' groups.
 
 ### 6. Remove non-positive values
 * Remove anything that is not > 0 in `ResultValue`
