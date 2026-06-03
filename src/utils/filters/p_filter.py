@@ -41,19 +41,3 @@ class PhosphorusFilter(BaseDataFilter):
         df.loc[df["MethodSpeciation"] == "as PO4", "MethodSpeciation"] = "as P"
 
         return df
-
-    def _imputation_fallback(self, df: pd.DataFrame, mask: pd.Series) -> pd.DataFrame:
-        # Assign default speciation as prerequisite for lookup-based recovery
-        df.loc[mask, "MethodSpeciation"] = self.DEFAULT_SPECIATION
-        # Without a detection limit lookup table, drop remaining unresolved rows
-        n = mask.sum()
-        self._log(f"   Warning: {n} rows could not be recovered during imputation and will be dropped.")
-        return df[~mask]
-
-    def remove_outliers(self, df: pd.DataFrame, threshold: int = 6) -> pd.DataFrame:
-        def drop_per_station(group):
-            median = group["ResultValue"].median()
-            iqr    = group["ResultValue"].quantile(0.75) - group["ResultValue"].quantile(0.25)
-            return group[group["ResultValue"] <= median + threshold * iqr]
-
-        return df.groupby("LocationId", group_keys=False).apply(drop_per_station)
