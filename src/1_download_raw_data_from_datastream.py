@@ -45,15 +45,11 @@ VARIABLES = {
 
 
 def get_last_download_date(data_root="data"):
-    """
-    Scans the data root directory for the most recent YYYY-MM-DD folder.
-    Returns the date string or None if no folders exist.
-    """
     data_path = Path(data_root)
     if not data_path.exists():
         return None
 
-    # Regex to match YYYY-MM-DD format exactly
+    # Regex to match YYYY-MM-DD format
     date_pattern = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
     # Find all matching directory names
@@ -65,14 +61,14 @@ def get_last_download_date(data_root="data"):
     if not existing_dates:
         return None
 
-    # Sorting strings formatted as YYYY-MM-DD sorts them chronologically
+    # Sort chronologically (YYYY-MM-DD is chronologically sortable as a str)
     existing_dates.sort()
     return existing_dates[-1]
 
 
 def main():
-    # 1. Set up argument parsing
-    parser = argparse.ArgumentParser(description="Download raw water quality metrics from DataStream.")
+    # 1. Parse arguments
+    parser = argparse.ArgumentParser(description="Download raw water quality data from DataStream.")
     parser.add_argument(
         "--full-pull",
         action="store_true",
@@ -120,17 +116,17 @@ def main():
     start_year = 1980
     end_year = datetime.now().year
 
-    # 5. Core execution loop across targeted environmental variables
+    # 5. Core loop variables of interest
     for variable in VARIABLES:
         logger.info("-" * 50)
         logger.info(f"Working on variable: {variable}")
         
-        # Base property filter optimized for stable API interactions
+        # Base filter
         base_filt = f"CharacteristicName eq '{variable}'"
 
         ### Metadata
         logger.info("-" * 10)
-        logger.info('Pulling metadata matrix...')
+        logger.info('Pulling metadata...')
         metas = metadata({'$top': 5000, '$filter': base_filt})
         tick = time.time()
         df_metas = pd.DataFrame(metas)
@@ -144,7 +140,8 @@ def main():
 
         # If metadata is empty after filtering, log and skip to next variable
         if df_metas.empty:
-            logger.warning(f"No metadata records found for variable '{variable}' after applying temporal filter. Skipping...")
+            logger.warning(f"""No metadata records found for variable '{variable}' after applying the incremental
+                           filter. Skipping...""")
             continue
 
         # Save metadata to disk
@@ -160,7 +157,7 @@ def main():
         df_locs = pd.DataFrame(locs)
         logger.info(f"Time taken to retrieve raw location data: {time.time() - tick:.2f} seconds")
 
-        # Synchronize location stations exclusively with active metadata DOIs
+        # Pull locations that match the DOIs in the metadata after filtering
         if not df_locs.empty and 'DOI' in df_locs.columns:
             logger.info("Filtering monitoring locations to match active dataset DOIs...")
             df_locs = df_locs[df_locs['DOI'].isin(df_metas['DOI'])]
@@ -171,10 +168,10 @@ def main():
 
         ### Observations
         logger.info("-" * 10)
-        logger.info(f'Starting chunked collection loop for observations of: {variable}')
+        logger.info(f'Starting chunked download loop for observations of: {variable}')
 
         if 'DOI' not in df_metas.columns:
-            logger.warning(f"Missing critical DOI index column for '{variable}'. Skipping observation generation...")
+            logger.warning(f"Missing DOI index column for '{variable}'. Skipping observation generation...")
             del df_metas, df_locs # Free memory
             gc.collect()
             continue
@@ -185,12 +182,6 @@ def main():
 
         del df_metas # Free memory
         gc.collect()
-
-        if not path_locations.exists() or df_locs.empty:
-            logger.warning(f"No synchronized location stations exist for '{variable}'. Skipping observation loop...")
-            del df_locs # Free memory
-            gc.collect()
-            continue
 
         path_observations = path_output / f"observations_{VARIABLES[variable]}.csv"
         total_records_downloaded = 0
@@ -203,9 +194,9 @@ def main():
                 for doi in pbar:
                     pbar.set_postfix(doi=doi[:15] + "...", total_rec=total_records_downloaded)
                     
-                    # =========================================================================
-                    # STRATEGY A: Request the entire dataset DOI in a single fast interaction
-                    # =========================================================================
+                    # ===================================================================
+                    # TIER 1: Request the entire dataset DOI in a single fast interaction
+                    # ===================================================================
                     chunk_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}'"
 
                     try:
@@ -226,15 +217,15 @@ def main():
                         continue  # Success! Proceed directly to next DOI
 
                     except Exception as full_doi_error:
-                        # =========================================================================
-                        # STRATEGY B FALLBACK: Full download failed. Downshift to Location-by-Location.
-                        # =========================================================================
+                        # ===================================================================
+                        # TIER 2 FALLBACK: Full download failed. Try to download by Location.
+                        # ===================================================================
                         logger.warning(
-                            f"Strategy A (Full DOI) failed for DOI '{doi}' ({full_doi_error}). "
-                            f"Falling back to Strategy B (Location-by-location chunking)..."
+                            f"Tier 1 (Full DOI) failed for DOI '{doi}' ({full_doi_error}). "
+                            f"Falling back to Tier 2 (Location-by-location chunking)..."
                         )
                         
-                        # Isolate the location IDs mapped to this specific DOI
+                        # Isolate the location Ids mapped to this specific DOI
                         doi_locations = df_locs[df_locs['DOI'] == doi]['Id'].dropna().unique()
                         
                         if len(doi_locations) == 0:
@@ -242,7 +233,11 @@ def main():
                             continue
 
                         for loc_id in doi_locations:
-                            loc_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}' and LocationId eq '{loc_id}'"
+                            loc_filt = (
+                                f"CharacteristicName eq '{variable}' and "
+                                f"DOI eq '{doi}' and "
+                                f"LocationId eq '{loc_id}'"
+                            )
                             
                             try:
                                 loc_obs = observations({'$top': 5000, '$filter': loc_filt})
@@ -262,11 +257,11 @@ def main():
                             
                             except Exception as loc_error:
                                 # =========================================================================
-                                # STRATEGY C FALLBACK: Location download failed. Downshift to Year-by-Year.
+                                # TIER 3 FALLBACK: Location download failed. Try to download year-by-year.
                                 # =========================================================================
                                 logger.warning(
-                                    f"Strategy B failed for Location '{loc_id}' within DOI '{doi}' ({loc_error}). "
-                                    f"Falling back to Strategy C (Year-by-year chunking via ActivityStartYear)..."
+                                    f"Tier 2 failed for Location '{loc_id}' within DOI '{doi}' ({loc_error}). "
+                                    f"Falling back to Tier 3 (Year-by-year chunking via ActivityStartYear)..."
                                 )
 
                                 for year in range(start_year, end_year + 1):
