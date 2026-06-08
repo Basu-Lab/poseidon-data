@@ -38,12 +38,12 @@ _STEM_TO_VAR = {v: k for k, v in VARIABLES.items()}
 PHOSPHORUS_VARIABLES = PhosphorusFilter.VARIABLES
 NITROGEN_VARIABLES   = NitrogenFilter.VARIABLES
 
-def get_filter(name: str, logger: ReportLogger) -> BaseDataFilter:
+def get_filter(name: str, logger: ReportLogger, verbose: bool = False) -> BaseDataFilter:
     """Return the correct filter instance for a given variable."""
     if name in PHOSPHORUS_VARIABLES:
-        return PhosphorusFilter(name, logger)
+        return PhosphorusFilter(name, logger, verbose=verbose)
     elif name in NITROGEN_VARIABLES:
-        return NitrogenFilter(name, logger)
+        return NitrogenFilter(name, logger, verbose=verbose)
     else:
         raise ValueError(f"Variable '{name}' not recognized. No filter available.")
     
@@ -60,6 +60,7 @@ def infer_variable_from_path(path_to_csv: Path) -> str:
 def main():
     parser = argparse.ArgumentParser(description="Filter raw observations from DataStream.")
     parser.add_argument("path_csv", type=str, help="Path to the raw observations .csv file.")
+    parser.add_argument("--verbose", action="store_true", help="Enable verbose logging of filtering steps.")
     args = parser.parse_args()
 
     path_csv = Path(args.path_csv)
@@ -70,9 +71,9 @@ def main():
     # 1. Set up logger
     output_dir = path_csv.parent.parent / "filtered"
     output_dir.mkdir(exist_ok=True)
-    logger = ReportLogger(output_dir / "report.log")
+    logger = ReportLogger(output_dir)
 
-    logger.info("-" * 50)
+    logger.info("-" * 100)
     logger.info(f"Starting filtering process for file: {path_csv}")
 
     # 2. Infer variable
@@ -92,7 +93,7 @@ def main():
     logger.info(f"Loaded {len(df)} observations.")
 
     # 4. Get filter and apply
-    flt = get_filter(variable, logger)
+    flt = get_filter(variable, logger, verbose=args.verbose)
     df_filtered = flt.apply(df)
 
     if df_filtered.empty:
