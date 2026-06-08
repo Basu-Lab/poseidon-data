@@ -11,6 +11,9 @@ class PhosphorusFilter(BaseDataFilter):
         "Total Phosphorus, mixed forms",
     ]
 
+    # Accepted fractions for phosphorus are different than the base filter, so we override the list here.
+    ACCEPTED_FRACTIONS = ["Filtered", "Filtered, lab", "Filtered, field", "Dissolved"]
+
     VALID_SPECIATIONS  = ["as P", "as PO4"]
     DEFAULT_SPECIATION = "as P"
 
@@ -20,7 +23,16 @@ class PhosphorusFilter(BaseDataFilter):
 
     def convert_units_and_speciation(self, df: pd.DataFrame) -> pd.DataFrame:
         # Step 1: keep only convertible units and valid speciations
+        num_invalid_units = (~df["ResultUnit"].isin(self.ACCEPTED_UNITS)).sum()
+        if num_invalid_units > 0:
+            for value, count in df.loc[~df["ResultUnit"].isin(self.ACCEPTED_UNITS), "ResultUnit"].value_counts().items():
+                self._log_verbose(f"Column 'ResultUnit' has {count} entries with invalid unit '{value}'")
         df = df[df["ResultUnit"].isin(self.ACCEPTED_UNITS)].copy()
+
+        num_invalid_speciations = (~df["MethodSpeciation"].isin(self.VALID_SPECIATIONS)).sum()
+        if num_invalid_speciations > 0:
+            for value, count in df.loc[~df["MethodSpeciation"].isin(self.VALID_SPECIATIONS), "MethodSpeciation"].value_counts().items():
+                self._log_verbose(f"Column 'MethodSpeciation' has {count} entries with invalid speciation '{value}'")
         df = df[df["MethodSpeciation"].isin(self.VALID_SPECIATIONS)]
 
         # Step 2: convert to mg/L
@@ -36,8 +48,31 @@ class PhosphorusFilter(BaseDataFilter):
 
         df["ResultUnit"] = "mg/L"
 
-        # Step 3: unify speciation to 'as P'
-        df.loc[df["MethodSpeciation"] == "as PO4", "ResultValue"]     *= self.PO4_TO_P
-        df.loc[df["MethodSpeciation"] == "as PO4", "MethodSpeciation"] = "as P"
+        # Step 3: convert ResultDetectionQuantitationLimitMeasure to mg/L
+        limit_col = "ResultDetectionQuantitationLimitMeasure"
+        unit_col = "ResultDetectionQuantitationLimitUnit"
+        if limit_col in df.columns and unit_col in df.columns:
+            has_limit = df[limit_col].notna() & df[unit_col].notna()
 
+            df.loc[has_limit & (df[unit_col] == "ug/L"),  limit_col] /= 1_000
+            df.loc[has_limit & (df[unit_col] == "ug/m3"), limit_col] /= 1_000_000
+            df.loc[has_limit & (df[unit_col] == "ppb"),   limit_col] /= 1_000
+            # ppm and mg/L require no conversion
+
+            for unit, scale in [("umol/L", 1_000), ("mmol/L", 1_000_000)]:
+                df.loc[has_limit & (df[unit_col] == unit) & (df["MethodSpeciation"] == "as PO4"), limit_col] *= self.MOLAR_MASS_PO4 / scale
+                df.loc[has_limit & (df[unit_col] == unit) & (df["MethodSpeciation"] == "as P"),   limit_col] *= self.MOLAR_MASS_P   / scale
+
+            df.loc[has_limit, unit_col] = "mg/L"
+
+        # Step 4: unify speciation to 'as P'
+        df.loc[df["MethodSpeciation"] == "as PO4", "ResultValue"] *= self.PO4_TO_P
+
+        # Do the same for the detection limits
+        if limit_col in df.columns and unit_col in df.columns:
+            has_limit = df[limit_col].notna()
+            df.loc[has_limit & (df["MethodSpeciation"] == "as PO4"), limit_col] *= self.PO4_TO_P
+
+        df.loc[df["MethodSpeciation"] == "as PO4", "MethodSpeciation"] = "as P"
+        
         return df

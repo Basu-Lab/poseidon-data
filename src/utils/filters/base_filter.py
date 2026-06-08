@@ -19,65 +19,99 @@ class BaseDataFilter:
         "Above Detection/Quantification Limit",
     ]
 
-    def __init__(self, variable_name: str, logger=None):
+    # Minimum number of stations required to compute a median for the deterction limit in the imputation fallback.
+    NUM_STATIONS_FOR_MEDIAN_IMPUTATION = 3
+
+    def __init__(self, variable_name: str, logger=None, verbose: bool = False):
         self.variable_name = variable_name
         self.logger = logger
+        self.verbose = verbose
 
     def _log(self, msg: str):
         if self.logger:
             self.logger.info(msg)
         else:
             print(msg)
+    
+    def _log_verbose(self, msg: str):
+        if self.verbose:
+            if self.logger:
+                self._log(f"        -> {msg}")
+            else:
+                print(f"        -> {msg}")
 
+    # ----------------
+    # Filters
+    # ----------------
+
+    # Filter 1
     def remove_incomplete(self, df: pd.DataFrame) -> pd.DataFrame:
         required_cols = ["ResultValue", "ResultUnit", "ResultSampleFraction", "ResultValueType", "MethodSpeciation"]
         cols_present  = [c for c in required_cols if c in df.columns]
+
+        for c in cols_present:
+            num_missing = df[c].isna().sum()
+            if num_missing > 0:
+                self._log_verbose(f"Column '{c}': {num_missing} NaN values.")
+
         return df.dropna(subset=cols_present)
 
+    # Filter 2
     def remove_invalid_categories(self, df: pd.DataFrame) -> pd.DataFrame:
         if "ResultStatusID" in df.columns:
+            num_missing = df["ResultStatusID"].isna().sum()
+            if num_missing > 0:
+                self._log_verbose(f"Column 'ResultStatusID': {num_missing} NaN values.")
             df = df.dropna(subset=["ResultStatusID"])
+
         if "ResultSampleFraction" in df.columns:
+            invalid_fractions = df.loc[~df["ResultSampleFraction"].isin(self.ACCEPTED_FRACTIONS), "ResultSampleFraction"]
+            if not invalid_fractions.empty:
+                for frac, count in invalid_fractions.value_counts().items():
+                    self._log_verbose(f"Column 'ResultSampleFraction': {count} observations with invalid fraction '{frac}'.")
             df = df[df["ResultSampleFraction"].isin(self.ACCEPTED_FRACTIONS)]
+        
         if "ResultValueType" in df.columns:
+            invalid_types = df.loc[~df["ResultValueType"].isin(self.ACCEPTED_VALUE_TYPES), "ResultValueType"]
+            if not invalid_types.empty:
+                for value, count in invalid_types.value_counts().items():
+                    self._log_verbose(f"Column 'ResultValueType': {count} observations with invalid value type '{value}'.")
             df = df[df["ResultValueType"].isin(self.ACCEPTED_VALUE_TYPES)]
+
         return df
 
+    # Filter 3
     def reduce_by_location_and_time(self, df: pd.DataFrame) -> pd.DataFrame:
         if "MonitoringLocationType" in df.columns:
+            invalid_types = df.loc[df["MonitoringLocationType"] != self.MONITORING_LOCATION_TYPE, "MonitoringLocationType"]
+            if not invalid_types.empty:
+                for loc_type, count in invalid_types.value_counts().items():
+                    self._log_verbose(f"Column 'MonitoringLocationType': {count} observations with invalid location type '{loc_type}'.")
             df = df[df["MonitoringLocationType"] == self.MONITORING_LOCATION_TYPE]
+
         if "ActivityStartDate" in df.columns:
+            num_invalid_dates =(df["ActivityStartDate"] < self.DATE_START).sum()
+            if num_invalid_dates > 0:
+                self._log_verbose(f"Column 'ActivityStartDate': {num_invalid_dates} observations with invalid dates.")
             df = df[df["ActivityStartDate"] >= self.DATE_START]
+
         return df
 
+    # Filter 4
     def convert_units_and_speciation(self, df: pd.DataFrame) -> pd.DataFrame:
-        # NOTE: In this parent class, we only apply species-independent conversions!
-        # Subclasses should override this method to apply variable-specific speciation conversions as needed.
-        # See README.md for details.
+        raise NotImplementedError("""This method should be implemented in the subclass to apply variable-specific unit
+                                  conversions and speciation adjustments.""")
 
-        # Step 1: keep only convertible units
-        df = df[df["ResultUnit"].isin(self.ACCEPTED_UNITS)].copy()
- 
-        # Step 2: convert to mg/L
-        # Speciation-independent conversions
-        df.loc[df["ResultUnit"] == "ug/L",  "ResultValue"] /= 1_000
-        df.loc[df["ResultUnit"] == "ug/m3", "ResultValue"] /= 1_000_000
-        df.loc[df["ResultUnit"] == "ppb",   "ResultValue"] /= 1_000
-        # ppm and mg/L require no conversion
- 
-        # Drop rows with unsupported units (e.g. umol/L, mmol/L)
-        valid_units = ["mg/L", "ug/L", "ug/m3", "ppm", "ppb"]
-        df = df[df["ResultUnit"].isin(valid_units)]
-
-        df["ResultUnit"] = "mg/L"
-  
-        return df
-
-
+    # Filter 5
     def imputation(self, df: pd.DataFrame) -> pd.DataFrame:
         mask_below = df["ResultDetectionCondition"] == "Below Detection/Quantification Limit"
         mask_zero  = df["ResultValue"] == 0.0
         mask       = mask_below | mask_zero
+
+        if mask_below.sum() > 0:
+            self._log_verbose(f"Imputation: {mask_below.sum()} observations below detection limit")
+        if mask_zero.sum() > 0:
+            self._log_verbose(f"Imputation: {mask_zero.sum()} observations with zero value")
 
         limit_available = (
             df["ResultDetectionQuantitationLimitMeasure"].notna() &
@@ -85,6 +119,8 @@ class BaseDataFilter:
         )
 
         replace = mask & limit_available
+        if replace.any():
+            self._log_verbose(f"Imputation: replacing {replace.sum()} observations with their detection limit values.")
         df.loc[replace, "ResultValue"] = df.loc[replace, "ResultDetectionQuantitationLimitMeasure"]
         df.loc[replace, "ResultUnit"]  = df.loc[replace, "ResultDetectionQuantitationLimitUnit"]
 
@@ -92,26 +128,74 @@ class BaseDataFilter:
         if needs_fallback.any():
             df = self._imputation_fallback(df, needs_fallback)
 
+        num_invalid = (df["ResultDetectionCondition"].isin(self.INVALID_DETECTION_CONDITIONS)).sum()
+        if num_invalid > 0:
+            for condition, count in df.loc[df["ResultDetectionCondition"].isin(self.INVALID_DETECTION_CONDITIONS), "ResultDetectionCondition"].value_counts().items():
+                self._log_verbose(f"Column 'ResultDetectionCondition': {count} observations with invalid detection condition '{condition}'.")
         df = df[~df["ResultDetectionCondition"].isin(self.INVALID_DETECTION_CONDITIONS)]
+
         return df
 
     def _imputation_fallback(self, df: pd.DataFrame, mask: pd.Series) -> pd.DataFrame:
-        """Override in subclass to apply variable-specific median detection limits. See README.md."""
-        n = mask.sum()
-        self._log(f"   Warning: {n} rows could not be recovered during imputation and will be dropped.")
-        return df[~mask]
+        """Impute missing detection limits using a station-wise median of available detection limits."""
 
+        limit_col = "ResultDetectionQuantitationLimitMeasure"
+        condition_col = "ResultDetectionCondition"
+
+        # Compute station-wise medians
+        has_limit = df[limit_col].notna()
+        station_medians = (
+            df[has_limit]
+            .groupby("LocationId")[limit_col]
+            .agg(["median", "count"])
+            .rename(columns={"median": "limit_median", "count": "limit_count"})
+        )
+
+        # Only trust stations with enough data points
+        reliable = station_medians[station_medians["limit_count"] >= self.NUM_STATIONS_FOR_MEDIAN_IMPUTATION]["limit_median"]
+
+        # Determine which rows need imputation and have a reliable station median
+        fallback_rows = df.index[mask]
+        can_recover = df.loc[fallback_rows, "LocationId"].isin(reliable.index)
+        recover_idx = fallback_rows[can_recover]
+        drop_idx = fallback_rows[~can_recover]
+
+        # Impute values for rows that can be recovered
+        if len(recover_idx) > 0:
+            df.loc[recover_idx, limit_col] = df.loc[recover_idx, "LocationId"].map(reliable)
+            df.loc[recover_idx, 'ResultValue'] = df.loc[recover_idx, limit_col]
+            df.loc[recover_idx, 'ResultUnit']  = "mg/L"  # Imputation happens after conversion
+            df.loc[recover_idx, condition_col] = "Imputed from station median detection limit"
+
+            self._log_verbose(f"Fallback imputation: recovered {len(recover_idx)} observations using the station-wise median for the detection limit.")
+            
+
+        if len(drop_idx) > 0:
+            self._log_verbose(f"Fallback imputation: could not recover {len(drop_idx)} observations. These will be dropped.")
+            df = df.drop(index=drop_idx)
+
+        return df
+
+    # Filter 6
     def remove_non_positive(self, df: pd.DataFrame) -> pd.DataFrame:
         return df[df["ResultValue"] > 0.0]
 
+    # Filter 7
     def remove_outliers(self, df: pd.DataFrame, threshold: int = 6) -> pd.DataFrame:
-        def drop_per_station(group):
-            median = group["ResultValue"].median()
-            iqr    = group["ResultValue"].quantile(0.75) - group["ResultValue"].quantile(0.25)
-            return group[group["ResultValue"] <= median + threshold * iqr]
- 
-        return df.groupby("LocationId", group_keys=False).apply(drop_per_station)
+        # Calculate the median and IQR per station
+        medians = df.groupby("LocationId")["ResultValue"].transform("median")
+        q75 = df.groupby("LocationId")["ResultValue"].transform(lambda x: x.quantile(0.75))
+        q25 = df.groupby("LocationId")["ResultValue"].transform(lambda x: x.quantile(0.25))
+        iqr = q75 - q25
 
+        # Remove outliers using a mask
+        keep_mask = df["ResultValue"] <= (medians + threshold * iqr)
+
+        return df[keep_mask]
+
+    # ----------------
+    # Pipeline
+    # ----------------
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         if df.empty:
