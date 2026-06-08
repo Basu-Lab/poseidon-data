@@ -6,6 +6,8 @@ notes/*
 
 # Ignore data files
 *.csv
+data/**/*.json
+*.geojson
 
 # some screenshots
 data/step_2_filtered_data/*.png
