@@ -129,6 +129,25 @@ def load_filtered_csv(filtered_dir: Path, variable: str, logger: ReportLogger) -
     return df
 
 
+def load_locations(filtered_dir: Path, variable: str, logger: ReportLogger) -> pd.DataFrame | None:
+    """Load the locations CSV for a given variable from the sibling raw/ directory.
+
+    Returns a DataFrame indexed by 'Id' with columns Name, Latitude, Longitude,
+    and HorizontalCoordinateReferenceSystem, or None if the file is not found.
+    """
+    stem     = VARIABLE_TO_STEM[variable]
+    raw_dir  = filtered_dir.parent / "raw"
+    path     = raw_dir / f"locations_{stem}.csv"
+    if not path.exists():
+        logger.warning(f"Locations file not found for variable '{variable}': {path}")
+        return None
+    df = pd.read_csv(path, low_memory=False)
+    keep = ["Id", "Name", "Latitude", "Longitude", "HorizontalCoordinateReferenceSystem"]
+    df   = df[[c for c in keep if c in df.columns]].set_index("Id")
+    logger.info(f"Loaded {len(df):,} locations for '{variable}' from {path.name}")
+    return df
+
+
 def collapse_to_daily_median(records: list[dict]) -> dict:
     """Collapse a list of {val, remark} dicts to a single {val, remark} using the median.
 
@@ -142,7 +161,7 @@ def collapse_to_daily_median(records: list[dict]) -> dict:
     return {"val": median, "remark": remark}
 
 
-def combine_solutes(species: str, data_obs: dict[str, dict], date: str, station: str, logger: ReportLogger) -> dict | None:
+def combine_solutes(species: str, data_obs: dict[str, dict], date: str, logger: ReportLogger) -> dict | None:
     """Combine observations from multiple variables for a single date into one {val, remark}.
 
     Returns None if the date should be discarded (e.g. only Nitrite present for nitrate).
@@ -164,7 +183,7 @@ def combine_solutes(species: str, data_obs: dict[str, dict], date: str, station:
             return {"val": val, "remark": remark}
         elif has_nitrate:
             # NOTE: Using Nitrate alone when Nitrite is missing — check with supervisor.
-            logger.warning(f"'{station}' - {date} -> Nitrate present but Nitrite missing. Using Nitrate alone.")
+            logger.warning(f"Date {date}: Nitrate present but Nitrite missing. Using Nitrate alone.")
             return data_obs["Nitrate"][date]
         else:
             # Only Nitrite present — discard this date.
@@ -195,12 +214,28 @@ def merge_species(
     logger.info("=" * 60)
 
     # ------------------------------------------------------------------
-    # 1. Load filtered CSVs
+    # 1. Load filtered CSVs and location metadata
     # ------------------------------------------------------------------
     data: dict[str, pd.DataFrame] = {
         variable: load_filtered_csv(filtered_dir, variable, logger)
         for variable in available_variables
     }
+
+    # Build a unified station metadata lookup {LocationId: {name, lat, lon, crs}}
+    # across all available variables. Later variables overwrite earlier ones for
+    # the same station, which is fine since the coordinates should be identical.
+    station_meta: dict = {}
+    for variable in available_variables:
+        loc_df = load_locations(filtered_dir, variable, logger)
+        if loc_df is None:
+            continue
+        for loc_id, row in loc_df.iterrows():
+            station_meta[loc_id] = {
+                "name":      row.get("Name"),
+                "latitude":  row.get("Latitude"),
+                "longitude": row.get("Longitude"),
+                "crs":       row.get("HorizontalCoordinateReferenceSystem"),
+            }
 
     # ------------------------------------------------------------------
     # 2. Build union of station IDs across all loaded variables
@@ -259,7 +294,7 @@ def merge_species(
         data_obs_combined: dict[str, dict] = {}
 
         for date in all_dates:
-            result = combine_solutes(species, data_obs, date, station, logger)
+            result = combine_solutes(species, data_obs, date, logger)
             if result is not None:
                 data_obs_combined[date] = result
                 step_counts[2] += 1
@@ -285,7 +320,13 @@ def merge_species(
         step_counts[5] += len(data_obs_combined)
 
         # --- Station passes all gates: add to output ---
+        meta = station_meta.get(station, {})
         json_all_stations[str(station)] = {
+            "location_id": str(station),
+            "name":        meta.get("name"),
+            "latitude":    meta.get("latitude"),
+            "longitude":   meta.get("longitude"),
+            "crs":         meta.get("crs"),
             "species":         species,
             "data_obs_median": float(np.median([r["val"] for r in data_obs_combined.values()])),
             "data_obs":        {date.isoformat(): obs for date, obs in data_obs_combined.items()},
