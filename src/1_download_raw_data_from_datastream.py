@@ -31,14 +31,14 @@ load_dotenv()
 # List of variables to pull from DataStream
 # {Variable name in DataStream: variable name for file naming}
 VARIABLES = {
-    "Inorganic nitrogen (ammonia, nitrate and nitrite)": 'inorganic-nitrogen-ammonia-nitrate-and-nitrite',
+    # "Inorganic nitrogen (ammonia, nitrate and nitrite)": 'inorganic-nitrogen-ammonia-nitrate-and-nitrite',
     "Inorganic nitrogen (nitrate and nitrite)": 'inorganic-nitrogen-nitrate-and-nitrite',
     "Nitrate": 'nitrate',
     "Nitrite": 'nitrite',
-    "Organic Nitrogen": 'organic-nitrogen',
-    "Organic phosphorus": 'organic-phosphorus',
+    # "Organic Nitrogen": 'organic-nitrogen',
+    # "Organic phosphorus": 'organic-phosphorus',
     "Orthophosphate": 'orthophosphate',
-    "Soluble Reactive Phosphorus (SRP)": 'soluble-reactive-phosphorus-srp',
+    # "Soluble Reactive Phosphorus (SRP)": 'soluble-reactive-phosphorus-srp',
     "Total Nitrogen, mixed forms": 'total-nitrogen-mixed-forms',
     "Total Phosphorus, mixed forms": 'total-phosphorus-mixed-forms',
 }

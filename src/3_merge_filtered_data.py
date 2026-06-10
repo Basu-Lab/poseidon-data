@@ -37,9 +37,9 @@ SPECIES: dict[str, list[str]] = {
     "nitrate":                      ["Nitrate", "Nitrite", "Inorganic nitrogen (nitrate and nitrite)"],
     # "organic-nitrogen":             ["Organic Nitrogen"],
     "total-nitrogen":               ["Total Nitrogen, mixed forms"],
-    # "total-phosphorus":             ["Total Phosphorus, mixed forms"],
+    "total-phosphorus":             ["Total Phosphorus, mixed forms"],
     "orthophosphate":               ["Orthophosphate"],
-    "soluble-reactive-phosphorus":  ["Soluble Reactive Phosphorus (SRP)"],
+    # "soluble-reactive-phosphorus":  ["Soluble Reactive Phosphorus (SRP)"],
 }
 
 # Mapping from variable name to filtered CSV file stem.
@@ -161,15 +161,12 @@ def collapse_to_daily_median(records: list[dict]) -> dict:
     return {"val": median, "remark": remark}
 
 
-def combine_solutes(species: str, data_obs: dict[str, dict], date: str, logger: ReportLogger) -> dict | None:
+def combine_solutes(species: str, data_obs: dict[str, dict], station: str, date: str, logger: ReportLogger) -> dict | None:
     """Combine observations from multiple variables for a single date into one {val, remark}.
 
     Returns None if the date should be discarded (e.g. only Nitrite present for nitrate).
     """
     if species == "nitrate":
-        # NOTE: The combination rules below should be reviewed with supervisor.
-        # Specifically: (1) whether to discard dates with only Nitrite and no Nitrate,
-        # and (2) whether to use Nitrate alone on dates where Nitrite is missing.
         has_inorganic = "Inorganic nitrogen (nitrate and nitrite)" in data_obs and date in data_obs["Inorganic nitrogen (nitrate and nitrite)"]
         has_nitrate   = "Nitrate" in data_obs and date in data_obs["Nitrate"]
         has_nitrite   = "Nitrite" in data_obs and date in data_obs["Nitrite"]
@@ -182,12 +179,10 @@ def combine_solutes(species: str, data_obs: dict[str, dict], date: str, logger: 
             remark = "<" if "<" in (data_obs["Nitrate"][date]["remark"], data_obs["Nitrite"][date]["remark"]) else ""
             return {"val": val, "remark": remark}
         elif has_nitrate:
-            # NOTE: Using Nitrate alone when Nitrite is missing — check with supervisor.
-            logger.warning(f"Date {date}: Nitrate present but Nitrite missing. Using Nitrate alone.")
+            logger.warning(f"{station} - {date}: Nitrate present but Nitrite missing. Using Nitrate alone.")
             return data_obs["Nitrate"][date]
         else:
             # Only Nitrite present — discard this date.
-            # NOTE: Discarding dates with only Nitrite — check with supervisor.
             return None
 
     # Single-variable species: return the observation directly
@@ -294,7 +289,7 @@ def merge_species(
         data_obs_combined: dict[str, dict] = {}
 
         for date in all_dates:
-            result = combine_solutes(species, data_obs, date, logger)
+            result = combine_solutes(species, data_obs, station, date, logger)
             if result is not None:
                 data_obs_combined[date] = result
                 step_counts[2] += 1
