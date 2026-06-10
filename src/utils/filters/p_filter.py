@@ -29,11 +29,18 @@ class PhosphorusFilter(BaseDataFilter):
                 self._log_verbose(f"Column 'ResultUnit' has {count} entries with invalid unit '{value}'")
         df = df[df["ResultUnit"].isin(self.ACCEPTED_UNITS)].copy()
 
-        num_invalid_speciations = (~df["MethodSpeciation"].isin(self.VALID_SPECIATIONS)).sum()
+        # Allow NaN speciation for non-molar units
+        molar_units = ["umol/L", "mmol/L"]
+        valid_spec_mask = df["MethodSpeciation"].isin(self.VALID_SPECIATIONS)
+        nan_non_molar_mask = df["MethodSpeciation"].isna() & ~df["ResultUnit"].isin(molar_units)
+        keep_mask = valid_spec_mask | nan_non_molar_mask
+
+        num_invalid_speciations = (~keep_mask).sum()
         if num_invalid_speciations > 0:
-            for value, count in df.loc[~df["MethodSpeciation"].isin(self.VALID_SPECIATIONS), "MethodSpeciation"].value_counts().items():
-                self._log_verbose(f"Column 'MethodSpeciation' has {count} entries with invalid speciation '{value}'")
-        df = df[df["MethodSpeciation"].isin(self.VALID_SPECIATIONS)]
+            invalid_speciations = df.loc[~keep_mask, "MethodSpeciation"]
+            for value, count in invalid_speciations.value_counts(dropna=False).items():
+                self._log_verbose(f"Column 'MethodSpeciation' has {count} entries with invalid/missing speciation '{value}'")
+        df = df[keep_mask].copy()
 
         # Step 2: convert to mg/L
         df.loc[df["ResultUnit"] == "ug/L",  "ResultValue"] /= 1_000

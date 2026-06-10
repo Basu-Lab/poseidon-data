@@ -46,7 +46,8 @@ class BaseDataFilter:
 
     # Filter 1
     def remove_incomplete(self, df: pd.DataFrame) -> pd.DataFrame:
-        required_cols = ["ResultValue", "ResultUnit", "ResultSampleFraction", "ResultValueType", "MethodSpeciation"]
+        # MethodSpeciation and ResultValue removed from strict dropna list
+        required_cols = ["ResultUnit", "ResultSampleFraction", "ResultValueType"]
         cols_present  = [c for c in required_cols if c in df.columns]
 
         for c in cols_present:
@@ -54,15 +55,31 @@ class BaseDataFilter:
             if num_missing > 0:
                 self._log_verbose(f"Column '{c}': {num_missing} NaN values.")
 
-        return df.dropna(subset=cols_present)
+        df = df.dropna(subset=cols_present)
+
+        # Allow ResultValue to be NaN ONLY if it's below the detection limit
+        if "ResultValue" in df.columns:
+            if "ResultDetectionCondition" in df.columns:
+                valid_value_mask = df["ResultValue"].notna() | (df["ResultDetectionCondition"] == "Below Detection/Quantification Limit")
+            else:
+                valid_value_mask = df["ResultValue"].notna()
+            
+            num_missing_val = (~valid_value_mask).sum()
+            if num_missing_val > 0:
+                self._log_verbose(f"Column 'ResultValue': {num_missing_val} missing values dropped (not covered by detection limit).")
+            df = df[valid_value_mask]
+
+        return df
 
     # Filter 2
     def remove_invalid_categories(self, df: pd.DataFrame) -> pd.DataFrame:
         if "ResultStatusID" in df.columns:
-            num_missing = df["ResultStatusID"].isna().sum()
-            if num_missing > 0:
-                self._log_verbose(f"Column 'ResultStatusID': {num_missing} NaN values.")
-            df = df.dropna(subset=["ResultStatusID"])
+            # Only drop explicitly 'rejected' records, preserve NaNs
+            rejected_mask = df["ResultStatusID"].astype(str).str.lower() == "rejected"
+            num_rejected = rejected_mask.sum()
+            if num_rejected > 0:
+                self._log_verbose(f"Column 'ResultStatusID': {num_rejected} 'rejected' observations dropped.")
+            df = df[~rejected_mask]
 
         if "ResultSampleFraction" in df.columns:
             invalid_fractions = df.loc[~df["ResultSampleFraction"].isin(self.ACCEPTED_FRACTIONS), "ResultSampleFraction"]

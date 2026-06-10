@@ -32,17 +32,17 @@ class NitrogenFilter(BaseDataFilter):
     NO3_TO_N       = 0.225    # speciation unification factor
 
     def remove_invalid_categories(self, df: pd.DataFrame) -> pd.DataFrame:
-        # This method overrides the base class method to apply variable-specific accepted fractions.
         if self.variable_name not in self.ACCEPTED_FRACTIONS_BY_VARIABLE:
             raise ValueError(f"Variable '{self.variable_name}' not recognized in NitrogenFilter.")
         
         accepted_fractions = self.ACCEPTED_FRACTIONS_BY_VARIABLE[self.variable_name]
 
         if "ResultStatusID" in df.columns:
-            num_missing = df["ResultStatusID"].isna().sum()
-            if num_missing > 0:
-                self._log_verbose(f"Column 'ResultStatusID': {num_missing} NaN values.")
-            df = df.dropna(subset=["ResultStatusID"])
+            rejected_mask = df["ResultStatusID"].astype(str).str.lower() == "rejected"
+            num_rejected = rejected_mask.sum()
+            if num_rejected > 0:
+                self._log_verbose(f"Column 'ResultStatusID': {num_rejected} 'rejected' observations dropped.")
+            df = df[~rejected_mask]
  
         if "ResultSampleFraction" in df.columns:
             invalid_fractions = df.loc[~df["ResultSampleFraction"].isin(accepted_fractions), "ResultSampleFraction"]
@@ -70,12 +70,18 @@ class NitrogenFilter(BaseDataFilter):
                 self._log_verbose(f"Column 'ResultUnit': {count} observations with invalid unit '{unit}'.")
         df = df[df["ResultUnit"].isin(self.ACCEPTED_UNITS)].copy()
 
-        num_invalid_speciations = (~df["MethodSpeciation"].isin(self.VALID_SPECIATIONS)).sum()
+        # Allow NaN speciation for non-molar units
+        molar_units = ["umol/L", "mmol/L"]
+        valid_spec_mask = df["MethodSpeciation"].isin(self.VALID_SPECIATIONS)
+        nan_non_molar_mask = df["MethodSpeciation"].isna() & ~df["ResultUnit"].isin(molar_units)
+        keep_mask = valid_spec_mask | nan_non_molar_mask
+
+        num_invalid_speciations = (~keep_mask).sum()
         if num_invalid_speciations > 0:
-            invalid_speciations = df.loc[~df["MethodSpeciation"].isin(self.VALID_SPECIATIONS), "MethodSpeciation"]
-            for spec, count in invalid_speciations.value_counts().items():
-                self._log_verbose(f"Column 'MethodSpeciation': {count} observations with invalid speciation '{spec}'.")
-        df = df[df["MethodSpeciation"].isin(self.VALID_SPECIATIONS)]
+            invalid_speciations = df.loc[~keep_mask, "MethodSpeciation"]
+            for spec, count in invalid_speciations.value_counts(dropna=False).items():
+                self._log_verbose(f"Column 'MethodSpeciation': {count} observations with invalid/missing speciation '{spec}'.")
+        df = df[keep_mask].copy()
 
         # Step 2: convert to mg/L
         df.loc[df["ResultUnit"] == "ug/L",  "ResultValue"] /= 1_000
@@ -108,7 +114,7 @@ class NitrogenFilter(BaseDataFilter):
                 df.loc[has_limit & (df[unit_col] == unit) & (df["MethodSpeciation"] == "as N"),   limit_col] *= self.MOLAR_MASS_N   / scale
             df.loc[has_limit, unit_col] = "mg/L"
 
-        # Step 3: unify speciation to 'as N'
+        # Step 4: unify speciation to 'as N'
         df.loc[df["MethodSpeciation"] == "as NO2", "ResultValue"]     *= self.NO2_TO_N
         df.loc[df["MethodSpeciation"] == "as NO3", "ResultValue"]     *= self.NO3_TO_N
 
