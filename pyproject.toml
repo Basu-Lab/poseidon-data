@@ -6,9 +6,11 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "datastream-py",
+    "geopandas>=1.1.3",
     "ipykernel>=7.2.0",
     "matplotlib>=3.10.9",
     "mcplot>=2.2",
+    "networkx>=3.6.1",
     "numpy>=2.4.6",
     "pandas>=3.0.3",
     "pymannkendall>=1.4.3",
