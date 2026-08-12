@@ -17,13 +17,16 @@ import gc
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from dotenv import load_dotenv
+
 import pandas as pd
-from datastream_py import set_api_key, locations, metadata, observations
+from datastream_py import locations, metadata, observations, set_api_key
+from dotenv import load_dotenv
+from requests.exceptions import RequestException, Timeout
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
+
 from utils.logger import ReportLogger
 
 load_dotenv()
@@ -77,7 +80,7 @@ def main():
     args = parser.parse_args()
 
     # 2. Check for existing historical check-points BEFORE generating today's paths
-    current_run_date = datetime.now().strftime('%Y-%m-%d')
+    current_run_date = datetime.now(timezone.UTC).strftime('%Y-%m-%d')
     since_date = None
 
     if args.full_pull:
@@ -114,10 +117,10 @@ def main():
 
     # Define a default timeline range for the year-by-year chunking fallback
     start_year = 1980
-    end_year = datetime.now().year
+    end_year = datetime.now(timezone.UTC).year
 
     # 5. Core loop variables of interest
-    for variable in VARIABLES:
+    for variable, file_suffix in VARIABLES.items():
         logger.info("-" * 50)
         logger.info(f"Working on variable: {variable}")
         
@@ -145,7 +148,7 @@ def main():
             continue
 
         # Save metadata to disk
-        path_metadata = path_output / f"metadata_{VARIABLES[variable]}.csv"
+        path_metadata = path_output / f"metadata_{file_suffix}.csv"
         df_metas.to_csv(path_metadata, index=False)
         logger.info(f"Metadata for variable '{variable}' written to {path_metadata.name} (Count: {len(df_metas)})")
 
@@ -162,7 +165,7 @@ def main():
             logger.info("Filtering monitoring locations to match active dataset DOIs...")
             df_locs = df_locs[df_locs['DOI'].isin(df_metas['DOI'])]
         
-        path_locations = path_output / f"locations_{VARIABLES[variable]}.csv"
+        path_locations = path_output / f"locations_{file_suffix}.csv"
         df_locs.to_csv(path_locations, index=False)
         logger.info(f"Locations for variable '{variable}' written to {path_locations.name} (Count: {len(df_locs)})")
 
@@ -183,119 +186,117 @@ def main():
         del df_metas # Free memory
         gc.collect()
 
-        path_observations = path_output / f"observations_{VARIABLES[variable]}.csv"
+        path_observations = path_output / f"observations_{file_suffix}.csv"
         total_records_downloaded = 0
         is_first_chunk = True
         obs_tick = time.time()
 
-        with logging_redirect_tqdm():
-            with tqdm(dataset_dois, desc=f"Pulling {VARIABLES[variable]}", total=total_datasets, ascii=True) as pbar:
+        with logging_redirect_tqdm(), tqdm(dataset_dois, desc=f"Pulling {file_suffix}", total=total_datasets, ascii=True) as pbar:
+            for doi in pbar:
+                pbar.set_postfix(doi=doi[:15] + "...", total_rec=total_records_downloaded)
+                
+                # ===================================================================
+                # TIER 1: Request the entire dataset DOI in a single fast interaction
+                # ===================================================================
+                chunk_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}'"
 
-                for doi in pbar:
-                    pbar.set_postfix(doi=doi[:15] + "...", total_rec=total_records_downloaded)
+                try:
+                    obs = observations({'$top': 5000, '$filter': chunk_filt})
+                    df_chunk = pd.DataFrame(obs)
+                    chunk_records = len(df_chunk)
+
+                    if chunk_records > 0:
+                        total_records_downloaded += chunk_records
+                        if is_first_chunk:
+                            df_chunk.to_csv(path_observations, index=False, mode='w')
+                            is_first_chunk = False
+                        else:
+                            df_chunk.to_csv(path_observations, index=False, mode='a', header=False)
+
+                        pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=chunk_records)
+                    del df_chunk # Free memory
+                    continue  # Success! Proceed directly to next DOI
+
+                except (Timeout, RequestException) as full_doi_error:
+                    # ===================================================================
+                    # TIER 2 FALLBACK: Full download failed. Try to download by Location.
+                    # ===================================================================
+                    logger.warning(
+                        f"Tier 1 (Full DOI) failed for DOI '{doi}' ({full_doi_error}). "
+                        f"Falling back to Tier 2 (Location-by-location chunking)..."
+                    )
                     
-                    # ===================================================================
-                    # TIER 1: Request the entire dataset DOI in a single fast interaction
-                    # ===================================================================
-                    chunk_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}'"
+                    # Isolate the location Ids mapped to this specific DOI
+                    doi_locations = df_locs[df_locs['DOI'] == doi]['Id'].dropna().unique()
+                    
+                    if len(doi_locations) == 0:
+                        logger.warning(f"No locations found in df_locs for DOI '{doi}'. Skipping...")
+                        continue
 
-                    try:
-                        obs = observations({'$top': 5000, '$filter': chunk_filt})
-                        df_chunk = pd.DataFrame(obs)
-                        chunk_records = len(df_chunk)
-
-                        if chunk_records > 0:
-                            total_records_downloaded += chunk_records
-                            if is_first_chunk:
-                                df_chunk.to_csv(path_observations, index=False, mode='w')
-                                is_first_chunk = False
-                            else:
-                                df_chunk.to_csv(path_observations, index=False, mode='a', header=False)
-
-                            pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=chunk_records)
-                        del df_chunk # Free memory
-                        continue  # Success! Proceed directly to next DOI
-
-                    except Exception as full_doi_error:
-                        # ===================================================================
-                        # TIER 2 FALLBACK: Full download failed. Try to download by Location.
-                        # ===================================================================
-                        logger.warning(
-                            f"Tier 1 (Full DOI) failed for DOI '{doi}' ({full_doi_error}). "
-                            f"Falling back to Tier 2 (Location-by-location chunking)..."
+                    for loc_id in doi_locations:
+                        loc_filt = (
+                            f"CharacteristicName eq '{variable}' and "
+                            f"DOI eq '{doi}' and "
+                            f"LocationId eq '{loc_id}'"
                         )
                         
-                        # Isolate the location Ids mapped to this specific DOI
-                        doi_locations = df_locs[df_locs['DOI'] == doi]['Id'].dropna().unique()
+                        try:
+                            loc_obs = observations({'$top': 5000, '$filter': loc_filt})
+                            df_loc_obs = pd.DataFrame(loc_obs)
+                            loc_records = len(df_loc_obs)
+
+                            if loc_records > 0:
+                                total_records_downloaded += loc_records
+                                if is_first_chunk:
+                                    df_loc_obs.to_csv(path_observations, index=False, mode='w')
+                                    is_first_chunk = False
+                                else:
+                                    df_loc_obs.to_csv(path_observations, index=False, mode='a', header=False)
+
+                                pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=loc_records)
+                            del df_loc_obs # Free memory
                         
-                        if len(doi_locations) == 0:
-                            logger.warning(f"No locations found in df_locs for DOI '{doi}'. Skipping...")
-                            continue
-
-                        for loc_id in doi_locations:
-                            loc_filt = (
-                                f"CharacteristicName eq '{variable}' and "
-                                f"DOI eq '{doi}' and "
-                                f"LocationId eq '{loc_id}'"
+                        except (Timeout, RequestException) as loc_error:
+                            # =========================================================================
+                            # TIER 3 FALLBACK: Location download failed. Try to download year-by-year.
+                            # =========================================================================
+                            logger.warning(
+                                f"Tier 2 failed for Location '{loc_id}' within DOI '{doi}' ({loc_error}). "
+                                f"Falling back to Tier 3 (Year-by-year chunking via ActivityStartYear)..."
                             )
-                            
-                            try:
-                                loc_obs = observations({'$top': 5000, '$filter': loc_filt})
-                                df_loc_obs = pd.DataFrame(loc_obs)
-                                loc_records = len(df_loc_obs)
 
-                                if loc_records > 0:
-                                    total_records_downloaded += loc_records
-                                    if is_first_chunk:
-                                        df_loc_obs.to_csv(path_observations, index=False, mode='w')
-                                        is_first_chunk = False
-                                    else:
-                                        df_loc_obs.to_csv(path_observations, index=False, mode='a', header=False)
-
-                                    pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=loc_records)
-                                del df_loc_obs # Free memory
-                            
-                            except Exception as loc_error:
-                                # =========================================================================
-                                # TIER 3 FALLBACK: Location download failed. Try to download year-by-year.
-                                # =========================================================================
-                                logger.warning(
-                                    f"Tier 2 failed for Location '{loc_id}' within DOI '{doi}' ({loc_error}). "
-                                    f"Falling back to Tier 3 (Year-by-year chunking via ActivityStartYear)..."
+                            for year in range(start_year, end_year + 1):
+                                year_filt = (
+                                    f"CharacteristicName eq '{variable}' and "
+                                    f"DOI eq '{doi}' and "
+                                    f"LocationId eq '{loc_id}' and "
+                                    f"ActivityStartYear eq {year}"
                                 )
 
-                                for year in range(start_year, end_year + 1):
-                                    year_filt = (
-                                        f"CharacteristicName eq '{variable}' and "
-                                        f"DOI eq '{doi}' and "
-                                        f"LocationId eq '{loc_id}' and "
-                                        f"ActivityStartYear eq {year}"
-                                    )
+                                try:
+                                    year_obs = observations({'$top': 5000, '$filter': year_filt})
+                                    df_year = pd.DataFrame(year_obs)
+                                    year_records = len(df_year)
 
-                                    try:
-                                        year_obs = observations({'$top': 5000, '$filter': year_filt})
-                                        df_year = pd.DataFrame(year_obs)
-                                        year_records = len(df_year)
-
-                                        if year_records == 0:
-                                            continue
-
-                                        total_records_downloaded += year_records
-
-                                        if is_first_chunk:
-                                            df_year.to_csv(path_observations, index=False, mode='w')
-                                            is_first_chunk = False
-                                        else:
-                                            df_year.to_csv(path_observations, index=False, mode='a', header=False)
-
-                                        pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=year_records)
-                                        del df_year # Free memory
-
-                                    except Exception as year_error:
-                                        logger.error(
-                                            f"Critical absolute failure at DOI '{doi}', Location '{loc_id}', Year {year}: {year_error}"
-                                        )
+                                    if year_records == 0:
                                         continue
+
+                                    total_records_downloaded += year_records
+
+                                    if is_first_chunk:
+                                        df_year.to_csv(path_observations, index=False, mode='w')
+                                        is_first_chunk = False
+                                    else:
+                                        df_year.to_csv(path_observations, index=False, mode='a', header=False)
+
+                                    pbar.set_postfix(total_rec=total_records_downloaded, last_chunk=year_records)
+                                    del df_year # Free memory
+
+                                except (Timeout, RequestException) as year_error:
+                                    logger.error(
+                                        f"Critical absolute failure at DOI '{doi}', Location '{loc_id}', Year {year}: {year_error}"
+                                    )
+                                    continue
             
         del df_locs # Free memory
         gc.collect()
