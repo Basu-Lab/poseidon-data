@@ -218,7 +218,11 @@ class BaseDataFilter:
         if df.empty:
             return df
 
+        self.stats = {} # Initialize stats tracking dictionary
+
         initial_count = len(df)
+        self.stats["0_initial"] = initial_count
+        
         self._log(f"Filtering for '{self.variable_name}'")
         self._log("-" * 50)
         self._log(f"{'Step':<4} | {'Filter':<30} | {'Num. obs.':>10}")
@@ -226,28 +230,35 @@ class BaseDataFilter:
         self._log(f"{'0':<4} | {'Initial num. of observations':<30} | {initial_count:>10}")
 
         df = self.remove_incomplete(df)               # Filter 1
+        self.stats["1_remove_incomplete"] = len(df)
         self._log(f"{'1':<4} | {'Remove incomplete':<30} | {len(df):>10}")
 
         df = self.remove_invalid_categories(df)       # Filter 2
+        self.stats["2_remove_invalid_categories"] = len(df)
         self._log(f"{'2':<4} | {'Remove invalid categories':<30} | {len(df):>10}")
 
         df = self.reduce_by_location_and_time(df)     # Filter 3
+        self.stats["3_reduce_by_location_and_time"] = len(df)
         self._log(f"{'3':<4} | {'Reduce by Location and Time':<30} | {len(df):>10}")
 
         df = self.convert_units_and_speciation(df)    # Filter 4
+        self.stats["4_convert_units_and_speciation"] = len(df)
         self._log(f"{'4':<4} | {'Convert units and speciation':<30} | {len(df):>10}")
 
         df = self.imputation(df)                      # Filter 5
+        self.stats["5_imputation"] = len(df)
         self._log(f"{'5':<4} | {'Imputation':<30} | {len(df):>10}")
 
         df = self.remove_non_positive(df)             # Filter 6
+        self.stats["6_remove_non_positive"] = len(df)
         self._log(f"{'6':<4} | {'Remove non-positive':<30} | {len(df):>10}")
 
-        df = self.remove_outliers(df)                # Filter 7
+        df = self.remove_outliers(df)                 # Filter 7
+        self.stats["7_remove_outliers"] = len(df)
         self._log(f"{'7':<4} | {'Remove outliers':<30} | {len(df):>10}")
 
         self._log("-" * 50)
 
-        percent_retained = len(df) / initial_count * 100
+        percent_retained = len(df) / initial_count * 100        
         self._log(f"Filtering complete. Retained {len(df)} / {initial_count} ({percent_retained:.1f}%) observations.")
         return df

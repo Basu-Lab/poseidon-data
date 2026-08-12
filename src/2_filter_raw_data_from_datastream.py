@@ -14,6 +14,7 @@ Usage
 """
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -88,7 +89,7 @@ def main():
     
     # 3. Load data
     logger.info("Loading data...")
-    df = pd.read_csv(path_csv)
+    df = pd.read_csv(path_csv, low_memory=False)
     if 'ResultValue' not in df.columns:
         logger.error("Error: 'ResultValue' not found in .csv. This is not an `observations` file.")
         sys.exit(1)
@@ -97,6 +98,15 @@ def main():
     # 4. Get filter and apply
     flt = get_filter(variable, logger, verbose=args.verbose)
     df_filtered = flt.apply(df)
+
+    # Output JSON stats
+    if hasattr(flt, "stats") and flt.stats:
+        file_suffix = VARIABLES[variable]
+        stats_path = output_dir / f"stats_{file_suffix}.json"
+
+        with stats_path.open("w") as f:
+            json.dump(flt.stats, f, indent=4)
+        logger.info(f"Filtering statistics saved to: {stats_path}")
 
     if df_filtered.empty:
         logger.warning("Filtering resulted in an empty dataset. No output file will be saved.")
