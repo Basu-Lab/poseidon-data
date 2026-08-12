@@ -16,9 +16,11 @@ Usage
 import argparse
 import sys
 from pathlib import Path
+
 import pandas as pd
+
+from utils.filters import BaseDataFilter, NitrogenFilter, PhosphorusFilter
 from utils.logger import ReportLogger
-from utils.filters import BaseDataFilter, PhosphorusFilter, NitrogenFilter
 
 VARIABLES = {
     "Inorganic nitrogen (ammonia, nitrate and nitrite)": 'inorganic-nitrogen-ammonia-nitrate-and-nitrite',
