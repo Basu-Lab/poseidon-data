@@ -1,6 +1,5 @@
 """
 Merge filtered observations per variable into combined species time series.
-The merging process is documented in the README.md file at `src/utils/filters/README.md`.
 This is a CLI script that takes the path to a filtered data directory and outputs one
 JSON file per species to `data/<date>/merged/`. A log is saved in the same folder.
 
@@ -14,7 +13,27 @@ Usage
 
 Example
 -------
-    python src/3_merge_filtered_data.py data/20260603/filtered/
+    python src/3_merge_filtered_data.py data/2026-06-03/filtered/
+
+Note
+----
+This script assumes that the filtered data directory is inside the same folder as the 'raw' directory which contains
+the corresponding 'locations_<var>.csv' files. The script will look for these location files to assign the station
+metadata (name, lat, lon, crs) to the merged output.
+
+data/2026-06-03
+├── filtered
+│   ├── observations_<var>.csv
+│   ├── stats_<var>.json
+│   ├── ...
+│   └── report.log
+├── raw
+│   ├── locations_<var>.csv
+│   ├── metadata_<var>.csv
+│   ├── observations_<var>.csv
+│   ├── ...
+│   └── report.log
+└── merged <- output of this script
 """
 
 import argparse
@@ -29,13 +48,9 @@ from tqdm import tqdm
 
 from utils.logger import ReportLogger
 
-# ---------------------------------------------------------------------------
-# Species registry
-# Maps each species to the constituent variables that will be merged.
-# Variable names must match those in the VARIABLES dict in 2_filter_raw_data_from_datastream.py.
-# ---------------------------------------------------------------------------
+# {species: [constituent]}
 SPECIES: dict[str, list[str]] = {
-    "nitrate":                      ["Nitrate", "Nitrite", "Inorganic nitrogen (nitrate and nitrite)"],
+    "nitrate":                      ["Nitrate", "Nitrite", "Inorganic nitrogen (nitrate and nitrite)"], # Only case of merger
     # "organic-nitrogen":             ["Organic Nitrogen"],
     "total-nitrogen":               ["Total Nitrogen, mixed forms"],
     "total-phosphorus":             ["Total Phosphorus, mixed forms"],
@@ -43,8 +58,6 @@ SPECIES: dict[str, list[str]] = {
     # "soluble-reactive-phosphorus":  ["Soluble Reactive Phosphorus (SRP)"],
 }
 
-# Mapping from variable name to filtered CSV file stem.
-# Must stay in sync with the VARIABLES dict in 2_filter_raw_data_from_datastream.py.
 VARIABLE_TO_STEM: dict[str, str] = {
     "Inorganic nitrogen (ammonia, nitrate and nitrite)": "inorganic-nitrogen-ammonia-nitrate-and-nitrite",
     "Inorganic nitrogen (nitrate and nitrite)":          "inorganic-nitrogen-nitrate-and-nitrite",
@@ -58,16 +71,13 @@ VARIABLE_TO_STEM: dict[str, str] = {
 }
 
 # ---------------------------------------------------------------------------
-# Station-level quality gate constants
+# Station-level threshold constants
 # ---------------------------------------------------------------------------
 MIN_OBS             = 30  # Minimum total observations per station
 MIN_OBS_ABOVE_LIMIT = 30  # Minimum observations above detection limit per station
 MIN_YEARS_WITH_OBS  = 0   # Minimum distinct years with observations per station (0 = no minimum)
 
-# ---------------------------------------------------------------------------
-# Detection condition strings that indicate a value is at or below the
-# detection/quantification limit. Used to assign remark = '<'.
-# ---------------------------------------------------------------------------
+# Conditions to assign a remark of '<' for observations at or below the detection limit
 BELOW_LIMIT_CONDITIONS = {
     "Below Detection/Quantification Limit",
     "Below Detection/Quantification Limit (Recovered)",
@@ -76,11 +86,6 @@ BELOW_LIMIT_CONDITIONS = {
     "Imputed from station median detection limit",  # set by _imputation_fallback in base_filter.py
     "(Recovered)",
 }
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def get_remark(condition: str) -> str:
     """Return '<' if the detection condition indicates a value at or below the limit, else ''."""
@@ -91,22 +96,21 @@ def check_files(species: str, filtered_dir: Path, logger: ReportLogger) -> list[
     """Check which constituent variable files exist for a species.
 
     Logs a warning if fewer files are found than expected.
-    Returns the list of variables for which a filtered CSV exists.
+    Returns the list of constituents for which a filtered CSV exists.
     """
-    variables  = SPECIES[species]
-    found      = []
-    missing    = []
+    constituents = SPECIES[species]
+    found, missing = [], []
 
-    for variable in variables:
-        stem = VARIABLE_TO_STEM[variable]
+    for const in constituents:
+        stem = VARIABLE_TO_STEM[const]
         path = filtered_dir / f"observations_{stem}.csv"
         if path.exists():
-            found.append(variable)
+            found.append(const)
         else:
-            missing.append(variable)
+            missing.append(const)
 
-    n_expected = len(variables)
-    n_found    = len(found)
+    n_expected = len(constituents)
+    n_found = len(found)
 
     if n_found == 0:
         logger.warning(
@@ -136,28 +140,28 @@ def load_locations(filtered_dir: Path, variable: str, logger: ReportLogger) -> p
     Returns a DataFrame indexed by 'Id' with columns Name, Latitude, Longitude,
     and HorizontalCoordinateReferenceSystem, or None if the file is not found.
     """
-    stem     = VARIABLE_TO_STEM[variable]
-    raw_dir  = filtered_dir.parent / "raw"
-    path     = raw_dir / f"locations_{stem}.csv"
-    if not path.exists():
-        logger.warning(f"Locations file not found for variable '{variable}': {path}")
+    stem = VARIABLE_TO_STEM[variable]
+    raw_dir = filtered_dir.parent / "raw"
+    path_locations = raw_dir / f"locations_{stem}.csv"
+    if not path_locations.exists():
+        logger.warning(f"Locations file not found for variable '{variable}'.")
         return None
-    df = pd.read_csv(path, low_memory=False)
-    keep = ["Id", "Name", "Latitude", "Longitude", "HorizontalCoordinateReferenceSystem"]
-    df   = df[[c for c in keep if c in df.columns]].set_index("Id")
-    logger.info(f"Loaded {len(df):,} locations for '{variable}' from {path.name}")
+    df = pd.read_csv(path_locations, low_memory=False)
+    cols_to_keep = ["Id", "Name", "Latitude", "Longitude", "HorizontalCoordinateReferenceSystem"]
+    df   = df[[c for c in cols_to_keep if c in df.columns]].set_index("Id")
+    logger.info(f"Loaded {len(df):,} locations for '{variable}' from {path_locations.name}")
     return df
 
 
 def collapse_to_daily_median(records: list[dict]) -> dict:
     """Collapse a list of {val, remark} dicts to a single {val, remark} using the median.
 
-    If any observation is below the detection limit, the merged remark is '<'.
+    If **any** observation is below the detection limit, the merged remark is '<'.
     """
-    vals   = [r["val"]    for r in records]
+    vals = [r["val"] for r in records]
     remarks = [r["remark"] for r in records]
     median = float(np.median(vals))
-    idx    = int(np.argmin(np.abs(np.array(vals) - median)))
+    idx = int(np.argmin(np.abs(np.array(vals) - median))) # Find the index of the value closest to the median
     remark = "<" if "<" in remarks else remarks[idx]
     return {"val": median, "remark": remark}
 
@@ -167,33 +171,32 @@ def combine_solutes(species: str, data_obs: dict[str, dict], station: str, date:
 
     Returns None if the date should be discarded (e.g. only Nitrite present for nitrate).
     """
+    num_constituents = len(SPECIES[species])
+    if num_constituents == 1:
+        # Only one constituent, return the observation directly
+        variable = SPECIES[species][0]
+        return data_obs[variable].get(date)
+
+    # Only the nitrate has multiple constituents. Here is the logic to combine them:
     if species == "nitrate":
-        has_inorganic = "Inorganic nitrogen (nitrate and nitrite)" in data_obs and date in data_obs["Inorganic nitrogen (nitrate and nitrite)"]
-        has_nitrate   = "Nitrate" in data_obs and date in data_obs["Nitrate"]
-        has_nitrite   = "Nitrite" in data_obs and date in data_obs["Nitrite"]
+        inorganic = data_obs.get("Inorganic nitrogen (nitrate and nitrite)", {}).get(date)
+        nitrate   = data_obs.get("Nitrate", {}).get(date)
+        nitrite   = data_obs.get("Nitrite", {}).get(date)
 
-        if has_inorganic:
-            # Inorganic N (NO3+NO2) takes priority
-            return data_obs["Inorganic nitrogen (nitrate and nitrite)"][date]
-        elif has_nitrate and has_nitrite:
-            val    = data_obs["Nitrate"][date]["val"] + data_obs["Nitrite"][date]["val"]
-            remark = "<" if "<" in (data_obs["Nitrate"][date]["remark"], data_obs["Nitrite"][date]["remark"]) else ""
+        if inorganic:
+            return inorganic
+
+        if nitrate and nitrite:
+            val = nitrate["val"] + nitrite["val"]
+            remark = "<" if "<" in (nitrate["remark"], nitrite["remark"]) else ""
             return {"val": val, "remark": remark}
-        elif has_nitrate:
-            logger.warning(f"{station} - {date}: Nitrate present but Nitrite missing. Using Nitrate alone.")
-            return data_obs["Nitrate"][date]
-        else:
-            # Only Nitrite present — discard this date.
-            return None
 
-    # Single-variable species: return the observation directly
-    variable = SPECIES[species][0]
-    return data_obs[variable].get(date)
+        if nitrate:
+            logger.warning(f"{station} - {date}: Nitrate present but Nitrite missing. Using nitrate alone.")
+            return nitrate
 
+    return None # Only nitrite present, discard
 
-# ---------------------------------------------------------------------------
-# Core merge logic
-# ---------------------------------------------------------------------------
 
 def merge_species(
     species: str,
@@ -209,13 +212,8 @@ def merge_species(
     logger.info(f"Processing species: '{species}'")
     logger.info("=" * 60)
 
-    # ------------------------------------------------------------------
-    # 1. Load filtered CSVs and location metadata
-    # ------------------------------------------------------------------
-    data: dict[str, pd.DataFrame] = {
-        variable: load_filtered_csv(filtered_dir, variable, logger)
-        for variable in available_variables
-    }
+    # Load filtered CSVs for constituents and location metadata
+    data = {var: load_filtered_csv(filtered_dir, var, logger) for var in available_variables}
 
     # Build a unified station metadata lookup {LocationId: {name, lat, lon, crs}}
     # across all available variables. Later variables overwrite earlier ones for
@@ -227,21 +225,17 @@ def merge_species(
             continue
         for loc_id, row in loc_df.iterrows():
             station_meta[loc_id] = {
-                "name":      row.get("Name"),
-                "latitude":  row.get("Latitude"),
+                "name": row.get("Name"),
+                "latitude": row.get("Latitude"),
                 "longitude": row.get("Longitude"),
-                "crs":       row.get("HorizontalCoordinateReferenceSystem"),
+                "crs": row.get("HorizontalCoordinateReferenceSystem"),
             }
 
-    # ------------------------------------------------------------------
-    # 2. Build union of station IDs across all loaded variables
-    # ------------------------------------------------------------------
+    # Build union of station IDs across all loaded variables
     stations = np.unique(np.concatenate([df["LocationId"].unique() for df in data.values()]))
     logger.info(f"Unique stations to process: {len(stations):,}")
 
-    # ------------------------------------------------------------------
-    # Merge step tracking
-    # ------------------------------------------------------------------
+    # Initialize step counts for logging
     step_names = [
         "0 - Input (filtered)",
         "1 - Daily median collapse",
@@ -250,16 +244,19 @@ def merge_species(
         "4 - Min observations above limit gate",
         "5 - Min years gate",
     ]
-    step_counts = [0] * len(step_names)
 
-    # ------------------------------------------------------------------
-    # 3. Process station by station
-    # ------------------------------------------------------------------
+    stats = {name: {"num_obs": 0, "num_stations": 0} for name in step_names}
+
+    # Initial values
+    stats["0 - Input (filtered)"]["num_obs"] = sum(len(df) for df in data.values())
+    stats["0 - Input (filtered)"]["num_stations"] = len(stations)
+
+    # Process each station
     json_all_stations: dict = {}
 
     for station in tqdm(stations, desc=f"{species}", unit="station", ascii=True):
 
-        # --- Assign remarks and collect per-variable daily observations ---
+        # Assign remarks and collect per-variable daily observations
         data_obs: dict[str, dict[str, list]] = {v: {} for v in available_variables}
 
         for variable, df in data.items():
@@ -267,11 +264,9 @@ def merge_species(
             if station_df.empty:
                 continue
 
-            step_counts[0] += len(station_df)
-
             for _, row in station_df.iterrows():
-                date   = Date.fromisoformat(row["ActivityStartDate"])
-                val    = row["ResultValue"]
+                date = Date.fromisoformat(row["ActivityStartDate"])
+                val = row["ResultValue"]
                 remark = get_remark(row.get("ResultDetectionCondition", ""))
                 record = {"val": val, "remark": remark}
                 if date in data_obs[variable]:
@@ -279,13 +274,18 @@ def merge_species(
                 else:
                     data_obs[variable][date] = [record]
 
-        # --- Collapse to daily median per variable ---
+        # Collapse to daily median per variable
+        collapsed_obs_count = 0
         for variable in available_variables:
             for date, records in data_obs[variable].items():
                 data_obs[variable][date] = collapse_to_daily_median(records)
-                step_counts[1] += 1
+                collapsed_obs_count += 1
+        
+        if collapsed_obs_count > 0:
+            stats["1 - Daily median collapse"]["num_obs"] += collapsed_obs_count
+            stats["1 - Daily median collapse"]["num_stations"] += 1
 
-        # --- Combine solutes across all dates (sorted for sequential iteration) ---
+        # Combine solutes across all dates (sorted for sequential iteration)
         all_dates = sorted(set(date for variable in available_variables for date in data_obs[variable]))
         data_obs_combined: dict[str, dict] = {}
 
@@ -293,29 +293,35 @@ def merge_species(
             result = combine_solutes(species, data_obs, station, date, logger)
             if result is not None:
                 data_obs_combined[date] = result
-                step_counts[2] += 1
 
-        if not data_obs_combined:
-            continue
+        combined_obs_count = len(data_obs_combined)
+        if combined_obs_count > 0:
+            stats["2 - Solute combination"]["num_obs"] += combined_obs_count
+            stats["2 - Solute combination"]["num_stations"] += 1
+        else:
+            continue  # Stop processing this station if no combined data exists
 
-        # --- Quality gate: minimum total observations ---
+        # Check minimum total observations
         if len(data_obs_combined) < MIN_OBS:
             continue
-        step_counts[3] += len(data_obs_combined)
+        stats["3 - Min observations gate"]["num_obs"] += len(data_obs_combined)
+        stats["3 - Min observations gate"]["num_stations"] += 1
 
-        # --- Quality gate: minimum observations above detection limit ---
-        n_above = sum(1 for r in data_obs_combined.values() if r["remark"] != "<")
-        if n_above < MIN_OBS_ABOVE_LIMIT:
+        # Check minimum observations above detection limit
+        num_above = sum(1 for r in data_obs_combined.values() if r["remark"] != "<")
+        if num_above < MIN_OBS_ABOVE_LIMIT:
             continue
-        step_counts[4] += len(data_obs_combined)
+        stats["4 - Min observations above limit gate"]["num_obs"] += len(data_obs_combined)
+        stats["4 - Min observations above limit gate"]["num_stations"] += 1
 
-        # --- Quality gate: minimum years with observations ---
+        # Check minimum years with observations
         years = np.unique([date.year for date in data_obs_combined])
         if len(years) <= MIN_YEARS_WITH_OBS:
             continue
-        step_counts[5] += len(data_obs_combined)
+        stats["5 - Min years gate"]["num_obs"] += len(data_obs_combined)
+        stats["5 - Min years gate"]["num_stations"] += 1
 
-        # --- Station passes all gates: add to output ---
+        # If a station passes all checks, add it to the final JSON output
         meta = station_meta.get(station, {})
         json_all_stations[str(station)] = {
             "location_id": str(station),
@@ -323,33 +329,30 @@ def merge_species(
             "latitude":    meta.get("latitude"),
             "longitude":   meta.get("longitude"),
             "crs":         meta.get("crs"),
-            "species":         species,
+            "species":     species,
             "data_obs_median": float(np.median([r["val"] for r in data_obs_combined.values()])),
             "data_obs":        {date.isoformat(): obs for date, obs in data_obs_combined.items()},
         }
 
-    # ------------------------------------------------------------------
-    # 4. Log summary
-    # ------------------------------------------------------------------
-    n_stations = len(json_all_stations)
+    # Log summary statistics
+    num_stations = len(json_all_stations)
     logger.info("")
-    logger.info(f"Stations retained: {n_stations:,} / {len(stations):,}")
-    if n_stations > 0:
+    logger.info(f"Stations retained: {num_stations:,} / {len(stations):,}")
+    if num_stations > 0:
         total_obs = sum(len(v["data_obs"]) for v in json_all_stations.values())
-        logger.info(f"Total observations: {total_obs:,} (~{total_obs / n_stations:.1f} per station)")
+        logger.info(f"Total observations: {total_obs:,} (~{total_obs / num_stations:.1f} per station)")
 
     logger.info("")
-    logger.info(f"{'Step':<45} | {'Num. obs.':>10}")
-    logger.info("-" * 58)
-    for name, count in zip(step_names, step_counts):
-        logger.info(f"{name:<45} | {count:>10}")
-    logger.info("-" * 58)
+    logger.info(f"{'Step':<40} | {'Num. stations':>15} | {'Num. obs.':>15}")
+    logger.info("-" * 76)
+    for name in step_names:
+        n_stat = stats[name]["num_stations"]
+        n_obs = stats[name]["num_obs"]
+        logger.info(f"{name:<40} | {n_stat:>15,} | {n_obs:>15,}")
+    logger.info("-" * 76)
 
-    # ------------------------------------------------------------------
-    # 5. Write outputs
-    # ------------------------------------------------------------------
+    # Write outputs
     stats_path = output_dir / f"stats_{species}.json"
-    stats      = {name: count for name, count in zip(step_names, step_counts)}
     with open(stats_path, "w", encoding="utf-8") as f:
         json.dump(stats, f, ensure_ascii=False, indent=4)
     logger.info(f"Wrote stats to: {stats_path}")
@@ -363,19 +366,9 @@ def merge_species(
         logger.warning(f"No stations passed all quality gates for '{species}'. No data file written.")
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Merge filtered DataStream observations into species time series."
-    )
-    parser.add_argument(
-        "filtered_dir",
-        type=Path,
-        help="Path to the filtered data directory (e.g. data/20260603/filtered/).",
-    )
+    parser = argparse.ArgumentParser(description="Merge filtered DataStream observations into species time series.")
+    parser.add_argument("filtered_dir", type=Path, help="Path to the filtered data directory (e.g. data/20260603/filtered/).")
     args = parser.parse_args()
 
     filtered_dir: Path = args.filtered_dir
