@@ -1,10 +1,11 @@
 import argparse
-import glob
 import json
-import os
-from pyproj import Transformer, CRS
+from pathlib import Path
 
-def get_wgs84_coordinates(lat, lon, current_crs_str):
+from pyproj import CRS, Transformer
+
+
+def get_wgs84_coordinates(lat: float, lon: float, current_crs_str: str):
     """
     Converts coordinates to WGS84 (EPSG:4326) if necessary.
     Assumes standard WGS84 if 'UNKWN' or already EPSG:4326/WGS84.
@@ -17,19 +18,16 @@ def get_wgs84_coordinates(lat, lon, current_crs_str):
     
     try:
         # Set up a transformer from the file's CRS to WGS84 (EPSG:4326)
-        # always_xy=True ensures we input/output (Longitude, Latitude) seamlessly
         transformer = Transformer.from_crs(crs_clean, "EPSG:4326", always_xy=True)
         lon_wgs84, lat_wgs84 = transformer.transform(lon, lat)
         return lon_wgs84, lat_wgs84
+    
     except Exception as e:
-        print(f"⚠️ Warning: Could not convert CRS '{current_crs_str}'. Falling back to original coordinates. Error: {e}")
+        print(f"Warning: Could not convert CRS '{current_crs_str}'. Falling back to original coordinates. Error: {e}")
         return float(lon), float(lat)
 
 def main():
-    # 1. Set up argparse
-    parser = argparse.ArgumentParser(
-        description="Compile daily concentration JSON files into a single GeoJSON map."
-    )
+    parser = argparse.ArgumentParser(description="Compile daily concentration JSON files into a single GeoJSON map.")
     parser.add_argument(
         "input_dir", 
         type=str, 
@@ -38,38 +36,36 @@ def main():
     parser.add_argument(
         "-o", "--output", 
         type=str, 
-        default="stations_map.geojson", 
-        help="Path to the output GeoJSON file (default: stations_map.geojson)"
+        help="Directory for the output GEOJSON file"
     )
     
     args = parser.parse_args()
     
-    # 2. Find all matching files in the directory
-    search_path = os.path.join(args.input_dir, "daily-concentration_*.json")
-    json_files = glob.glob(search_path)
-    
+    # Find all matching files in the directory
+    json_files = Path(args.input_dir).glob("daily-concentration_*.json")
+    json_files = list(json_files)
+
     if not json_files:
-        print(f"❌ No files matching 'daily-concentration_*.json' found in: {args.input_dir}")
+        print(f"No files matching 'daily-concentration_*.json' found in: {args.input_dir}")
         return
 
     features = []
     
-    # 3. Process each file
+    # Process each file
     print(f"Processing {len(json_files)} files...")
-    for file_path in json_files:
+    for path in json_files:
         try:
-            with open(file_path, 'r') as f:
+            with path.open('r') as f:
                 data = json.load(f)
                 
-            # Iterate through the top-level keys (locations)
-            for key, info in data.items():
+            for station, info in data.items():
                 # Extract coordinates (accounting for the slight typos 'latitude'/'logitude')
                 lat = info.get('latitude')
                 lon = info.get('longitude')
                 crs = info.get('crs', 'UNKWN')
                 
                 if lat is None or lon is None:
-                    print(f"Skipping key '{key}' in {os.path.basename(file_path)}: Missing coordinates.")
+                    print(f"Skipping station '{station}' in {path.name}: Missing coordinates.")
                     continue
                 
                 # Convert CRS if necessary
@@ -80,34 +76,36 @@ def main():
                     "type": "Feature",
                     "geometry": {
                         "type": "Point",
-                        "coordinates": [lon_wgs84, lat_wgs84]  # Strictly [Lon, Lat]
+                        "coordinates": [lon_wgs84, lat_wgs84]  # Strictly (lon, lat)
                     },
                     "properties": {
                         "location_id": info.get("location_id"),
                         "name": info.get("name"),
                         "species": info.get("species"),
-                        "source_file": os.path.basename(file_path),
+                        "source_file": path.name,
                         "original_crs": crs
                     }
                 }
                 features.append(feature)
                 
         except json.JSONDecodeError:
-            print(f"💥 Error: Could not parse JSON from file {file_path}")
+            print(f"Error: Could not parse JSON from file {path.name}")
         except Exception as e:
-            print(f"💥 Unexpected error processing {file_path}: {e}")
+            print(f"Unexpected error processing {path.name}: {e}")
 
-    # 4. Construct the final GeoJSON FeatureCollection
+    # Construct the final GeoJSON FeatureCollection
     geojson_output = {
         "type": "FeatureCollection",
         "features": features
     }
     
-    # 5. Save to disk
-    with open(args.output, "w") as f:
-        json.dump(geojson_output, f, indent=2)
+    # Save to disk
+    path_output = Path(args.output) if args.output else Path(".")
+    path_output = path_output / "station_locations.geojson"
+    with path_output.open("w") as f:
+        json.dump(geojson_output, f, indent=4)
         
-    print(f"🎉 Success! Generated {args.output} with {len(features)} points.")
+    print(f"Success! Generated {args.output} with {len(features)} points.")
 
 if __name__ == "__main__":
     main()
