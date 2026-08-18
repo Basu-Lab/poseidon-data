@@ -1,8 +1,9 @@
 import argparse
 import json
+import math
 from pathlib import Path
 
-from pyproj import CRS, Transformer
+from pyproj import Transformer
 
 
 def get_wgs84_coordinates(lat: float, lon: float, current_crs_str: str):
@@ -25,6 +26,7 @@ def get_wgs84_coordinates(lat: float, lon: float, current_crs_str: str):
     except Exception as e:
         print(f"Warning: Could not convert CRS '{current_crs_str}'. Falling back to original coordinates. Error: {e}")
         return float(lon), float(lat)
+
 
 def main():
     parser = argparse.ArgumentParser(description="Compile daily concentration JSON files into a single GeoJSON map.")
@@ -49,9 +51,8 @@ def main():
         print(f"No files matching 'daily-concentration_*.json' found in: {args.input_dir}")
         return
 
-    features = []
+    stations_dict = {}
     
-    # Process each file
     print(f"Processing {len(json_files)} files...")
     for path in json_files:
         try:
@@ -59,39 +60,63 @@ def main():
                 data = json.load(f)
                 
             for station, info in data.items():
-                # Extract coordinates (accounting for the slight typos 'latitude'/'logitude')
                 lat = info.get('latitude')
                 lon = info.get('longitude')
                 crs = info.get('crs', 'UNKWN')
+                species = info.get('species')
                 
                 if lat is None or lon is None:
                     print(f"Skipping station '{station}' in {path.name}: Missing coordinates.")
                     continue
                 
-                # Convert CRS if necessary
-                lon_wgs84, lat_wgs84 = get_wgs84_coordinates(lat, lon, crs)
+                lon_wgs84, lat_wgs84 = get_wgs84_coordinates(lat, lon, crs) # Convert CRS to WGS84 if necessary
                 
-                # Create the GeoJSON feature
-                feature = {
-                    "type": "Feature",
-                    "geometry": {
-                        "type": "Point",
-                        "coordinates": [lon_wgs84, lat_wgs84]  # Strictly (lon, lat)
-                    },
-                    "properties": {
-                        "location_id": info.get("location_id"),
-                        "name": info.get("name"),
-                        "species": info.get("species"),
-                        "source_file": path.name,
-                        "original_crs": crs
+                if station not in stations_dict:
+                    stations_dict[station] = {
+                        "type": "Feature",
+                        "geometry": {
+                            "type": "Point",
+                            "coordinates": [lon_wgs84, lat_wgs84]
+                        },
+                        "properties": {
+                            "gauge_id": info.get("location_id"),
+                            "name": info.get("name"),
+                            "species": [species],
+                            "num_solutes": 1,
+                            "source_files": [path.name],
+                            "original_crs": crs
+                        }
                     }
-                }
-                features.append(feature)
+                else:
+                    # Station already exists, check coordinates and update properties
+                    existing_feature = stations_dict[station]
+                    existing_lon, existing_lat = existing_feature["geometry"]["coordinates"]
+                    
+                    # Verify coordinates match within ~1 meter precision (1e-5 degrees)
+                    if not (math.isclose(lon_wgs84, existing_lon, abs_tol=1e-5) and math.isclose(lat_wgs84, existing_lat, abs_tol=1e-5)):
+                        print(
+                            f"Warning: Coordinate mismatch for station '{station}' in {path.name}. "
+                            f"Existing: ({existing_lon:.5f}, {existing_lat:.5f}), "
+                            f"New: ({lon_wgs84:.5f}, {lat_wgs84:.5f})"
+                        )
+                        
+                    # Append new species if not already recorded
+                    if species not in existing_feature["properties"]["species"]:
+                        existing_feature["properties"]["species"].append(species)
+                        existing_feature["properties"]["num_solutes"] += 1
+                        
+                    # Track files
+                    if path.name not in existing_feature["properties"]["source_files"]:
+                        existing_feature["properties"]["source_files"].append(path.name)
                 
         except json.JSONDecodeError:
             print(f"Error: Could not parse JSON from file {path.name}")
+
         except Exception as e:
             print(f"Unexpected error processing {path.name}: {e}")
+
+    # Convert the dictionary values back to a flat list for the final GeoJSON
+    features = list(stations_dict.values())
 
     # Construct the final GeoJSON FeatureCollection
     geojson_output = {
@@ -99,13 +124,12 @@ def main():
         "features": features
     }
     
-    # Save to disk
     path_output = Path(args.output) if args.output else Path(".")
     path_output = path_output / "station_locations.geojson"
     with path_output.open("w") as f:
         json.dump(geojson_output, f, indent=4)
         
-    print(f"Success! Generated {args.output} with {len(features)} points.")
+    print(f"Success! Generated {path_output.name} with {len(features)} unique points.")
 
 if __name__ == "__main__":
     main()
