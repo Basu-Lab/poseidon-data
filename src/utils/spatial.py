@@ -36,16 +36,19 @@ def compute_merged_linkno(gdf: gpd.GeoDataFrame, name: str) -> gpd.GeoDataFrame:
     # Find links that have the same stream order as their downstream link
     same_order_links = merged_df[merged_df[order_col] == merged_df[f"{order_col}_down"]]
 
+    river_nodes = df[link_col]
+    upstream_segment, downstream_segment = same_order_links[link_col], same_order_links[dslink_col]
+
     # Create a graph where nodes of the graph are 'rivers' and edges are the downstream connections
     # between them.
     G = nx.Graph()
-    G.add_nodes_from(df[link_col])
-    G.add_edges_from(zip(same_order_links[link_col], same_order_links[dslink_col]))
+    G.add_nodes_from(river_nodes)
+    G.add_edges_from(zip(upstream_segment, downstream_segment))
 
     # Create a mapping of each link to its merged link number based on connected components
     merged_mapping = {}
     for component in nx.connected_components(G):
-        common_id = min(component)  # Use the minimum LINKNO as the representative for the merged segment
+        common_id = min(component)  # Use the minimum LINKNO as a unique label for the merged segment
         for node in component:
             merged_mapping[node] = common_id
 
