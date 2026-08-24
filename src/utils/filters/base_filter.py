@@ -1,17 +1,17 @@
+from typing import ClassVar
+
 import pandas as pd
 
 
 class BaseDataFilter:
-    """Base class for DataStream water quality filters. See README.md for filter documentation."""
+    ACCEPTED_FRACTIONS_BY_VARIABLE: ClassVar[dict[str, list[str]]] = None  # To be defined in subclasses
+    ACCEPTED_VALUE_TYPES: ClassVar[list[str]] = ["Actual"]
+    ACCEPTED_UNITS: ClassVar[list[str]]       = ["mg/L", "ug/L", "ug/m3", "ppm", "ppb", "umol/L", "mmol/L"]
 
-    ACCEPTED_FRACTIONS   = ["Filtered", "Filtered, lab", "Filtered, field", "Unfiltered", "Dissolved", "Total"]
-    ACCEPTED_VALUE_TYPES = ["Actual"]
-    ACCEPTED_UNITS       = ["mg/L", "ug/L", "ug/m3", "ppm", "ppb", "umol/L", "mmol/L"]
+    MONITORING_LOCATION_TYPE: ClassVar[str] = "River/Stream"
+    DATE_START: ClassVar[str] = "1980-01-01"
 
-    MONITORING_LOCATION_TYPE = "River/Stream"
-    DATE_START = "1980-01-01"
-
-    INVALID_DETECTION_CONDITIONS = [
+    INVALID_DETECTION_CONDITIONS: ClassVar[list[str]] = [
         "Not Detected",
         "Unable to Measure",
         "Not Reported",
@@ -20,7 +20,7 @@ class BaseDataFilter:
     ]
 
     # Minimum number of stations required to compute a median for the deterction limit in the imputation fallback.
-    NUM_STATIONS_FOR_MEDIAN_IMPUTATION = 3
+    NUM_STATIONS_FOR_MEDIAN_IMPUTATION: ClassVar[int] = 3
 
     def __init__(self, variable_name: str, logger=None, verbose: bool = False):
         self.variable_name = variable_name
@@ -82,28 +82,32 @@ class BaseDataFilter:
 
     # Filter 2
     def remove_invalid_categories(self, df: pd.DataFrame) -> pd.DataFrame:
+        if self.variable_name not in self.ACCEPTED_FRACTIONS_BY_VARIABLE:
+            raise ValueError(f"Variable '{self.variable_name}' not recognized in NitrogenFilter.")
+        
+        accepted_fractions = self.ACCEPTED_FRACTIONS_BY_VARIABLE[self.variable_name]
+
         if "ResultStatusID" in df.columns:
-            # Only drop explicitly 'rejected' records, preserve NaNs
             rejected_mask = df["ResultStatusID"].astype(str).str.lower() == "rejected"
             num_rejected = rejected_mask.sum()
             if num_rejected > 0:
                 self._log_verbose(f"Column 'ResultStatusID': {num_rejected} 'rejected' observations dropped.")
             df = df[~rejected_mask]
-
+    
         if "ResultSampleFraction" in df.columns:
-            invalid_fractions = df.loc[~df["ResultSampleFraction"].isin(self.ACCEPTED_FRACTIONS), "ResultSampleFraction"]
+            invalid_fractions = df.loc[~df["ResultSampleFraction"].isin(accepted_fractions), "ResultSampleFraction"]
             if not invalid_fractions.empty:
                 for frac, count in invalid_fractions.value_counts().items():
                     self._log_verbose(f"Column 'ResultSampleFraction': {count} observations with invalid fraction '{frac}'.")
-            df = df[df["ResultSampleFraction"].isin(self.ACCEPTED_FRACTIONS)]
-        
+            df = df[df["ResultSampleFraction"].isin(accepted_fractions)]
+    
         if "ResultValueType" in df.columns:
             invalid_types = df.loc[~df["ResultValueType"].isin(self.ACCEPTED_VALUE_TYPES), "ResultValueType"]
             if not invalid_types.empty:
                 for value, count in invalid_types.value_counts().items():
                     self._log_verbose(f"Column 'ResultValueType': {count} observations with invalid value type '{value}'.")
             df = df[df["ResultValueType"].isin(self.ACCEPTED_VALUE_TYPES)]
-
+    
         return df
 
     # Filter 3

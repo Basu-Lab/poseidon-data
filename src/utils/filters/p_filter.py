@@ -12,8 +12,11 @@ class PhosphorusFilter(BaseDataFilter):
         "Total Phosphorus, mixed forms",
     ]
 
-    # Accepted fractions for phosphorus are different than the base filter, so we override the list here.
-    ACCEPTED_FRACTIONS: ClassVar[list[str]] = ["Filtered", "Filtered, lab", "Filtered, field", "Dissolved"]
+    ACCEPTED_FRACTIONS_BY_VARIABLE: ClassVar[dict[str, list[str]]] = {
+        "Soluble Reactive Phosphorus (SRP)": ["Filtered", "Filtered, lab", "Filtered, field", "Dissolved"],
+        "Orthophosphate": ["Filtered", "Filtered, lab", "Filtered, field", "Dissolved"],
+        "Total Phosphorus, mixed forms": ["Unfiltered", "Total"],
+    }
 
     VALID_SPECIATIONS: ClassVar[list[str]]  = ["as P", "as PO4", "of PO4"]
     DEFAULT_SPECIATION: ClassVar[str] = "as P"

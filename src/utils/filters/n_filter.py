@@ -33,36 +33,6 @@ class NitrogenFilter(BaseDataFilter):
     NO2_TO_N       = 0.304    # speciation unification factor
     NO3_TO_N       = 0.225    # speciation unification factor
 
-    def remove_invalid_categories(self, df: pd.DataFrame) -> pd.DataFrame:
-        if self.variable_name not in self.ACCEPTED_FRACTIONS_BY_VARIABLE:
-            raise ValueError(f"Variable '{self.variable_name}' not recognized in NitrogenFilter.")
-        
-        accepted_fractions = self.ACCEPTED_FRACTIONS_BY_VARIABLE[self.variable_name]
-
-        if "ResultStatusID" in df.columns:
-            rejected_mask = df["ResultStatusID"].astype(str).str.lower() == "rejected"
-            num_rejected = rejected_mask.sum()
-            if num_rejected > 0:
-                self._log_verbose(f"Column 'ResultStatusID': {num_rejected} 'rejected' observations dropped.")
-            df = df[~rejected_mask]
- 
-        if "ResultSampleFraction" in df.columns:
-            invalid_fractions = df.loc[~df["ResultSampleFraction"].isin(accepted_fractions), "ResultSampleFraction"]
-            if not invalid_fractions.empty:
-                for frac, count in invalid_fractions.value_counts().items():
-                    self._log_verbose(f"Column 'ResultSampleFraction': {count} observations with invalid fraction '{frac}'.")
-            df = df[df["ResultSampleFraction"].isin(accepted_fractions)]
- 
-        if "ResultValueType" in df.columns:
-            invalid_types = df.loc[~df["ResultValueType"].isin(self.ACCEPTED_VALUE_TYPES), "ResultValueType"]
-            if not invalid_types.empty:
-                for value, count in invalid_types.value_counts().items():
-                    self._log_verbose(f"Column 'ResultValueType': {count} observations with invalid value type '{value}'.")
-            df = df[df["ResultValueType"].isin(self.ACCEPTED_VALUE_TYPES)]
- 
-        return df
-
-
     def convert_units_and_speciation(self, df: pd.DataFrame) -> pd.DataFrame:
         # Step 1: keep only convertible units and valid speciations
         valid_unit_mask = df["ResultUnit"].isin(self.ACCEPTED_UNITS) | df["ResultUnit"].isna() # Here we allow NaNs
