@@ -23,11 +23,15 @@ class PhosphorusFilter(BaseDataFilter):
 
     def convert_units_and_speciation(self, df: pd.DataFrame) -> pd.DataFrame:
         # Step 1: keep only convertible units and valid speciations
-        num_invalid_units = (~df["ResultUnit"].isin(self.ACCEPTED_UNITS)).sum()
+        valid_unit_mask = df["ResultUnit"].isin(self.ACCEPTED_UNITS) | df["ResultUnit"].isna() # Here we allow NaNs
+        # because they passed the initial filter
+        num_invalid_units = (~valid_unit_mask).sum()
         if num_invalid_units > 0:
-            for value, count in df.loc[~df["ResultUnit"].isin(self.ACCEPTED_UNITS), "ResultUnit"].value_counts().items():
+            invalid_units_series = df.loc[~valid_unit_mask, "ResultUnit"]
+            for value, count in invalid_units_series.value_counts(dropna=False).items():
                 self._log_verbose(f"Column 'ResultUnit' has {count} entries with invalid unit '{value}'")
-        df = df[df["ResultUnit"].isin(self.ACCEPTED_UNITS)].copy()
+                
+        df = df[valid_unit_mask].copy()
 
         # Allow NaN speciation for non-molar units
         molar_units = ["umol/L", "mmol/L"]

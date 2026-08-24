@@ -46,28 +46,37 @@ class BaseDataFilter:
 
     # Filter 1
     def remove_incomplete(self, df: pd.DataFrame) -> pd.DataFrame:
-        # MethodSpeciation and ResultValue removed from strict dropna list
-        required_cols = ["ResultUnit", "ResultSampleFraction", "ResultValueType"]
+        below_limit_mask = pd.Series(False, index=df.index)
+        if "ResultDetectionCondition" in df.columns:
+            below_limit_mask = df["ResultDetectionCondition"] == "Below Detection/Quantification Limit"
+
+        # Check ResultValue, allow NaN for observations below detection limit
+        if "ResultValue" in df.columns:
+            valid_value = df["ResultValue"].notna() | below_limit_mask
+            num_invalid_values = (~valid_value).sum()
+            if num_invalid_values > 0:
+                self._log_verbose(f"Column 'ResultValue': {num_invalid_values} missing values dropped.")
+            df = df[valid_value]
+            below_limit_mask = below_limit_mask[valid_value]
+
+        # Check ResultUnit, allow NaN for observations below detection limit
+        if "ResultUnit" in df.columns:
+            valid_unit = df["ResultUnit"].notna() | below_limit_mask
+            num_invalid_units = (~valid_unit).sum()
+            if num_invalid_units > 0:
+                self._log_verbose(f"Column 'ResultUnit': {num_invalid_units} missing values dropped.")
+            df = df[valid_unit]
+
+        # Check required categorical columns
+        required_cols = ["ResultSampleFraction", "ResultValueType"]
         cols_present  = [c for c in required_cols if c in df.columns]
 
         for c in cols_present:
             num_missing = df[c].isna().sum()
             if num_missing > 0:
-                self._log_verbose(f"Column '{c}': {num_missing} NaN values.")
+                self._log_verbose(f"Column '{c}': {num_missing} missing values dropped.")
 
         df = df.dropna(subset=cols_present)
-
-        # Allow ResultValue to be NaN ONLY if it's below the detection limit
-        if "ResultValue" in df.columns:
-            if "ResultDetectionCondition" in df.columns:
-                valid_value_mask = df["ResultValue"].notna() | (df["ResultDetectionCondition"] == "Below Detection/Quantification Limit")
-            else:
-                valid_value_mask = df["ResultValue"].notna()
-            
-            num_missing_val = (~valid_value_mask).sum()
-            if num_missing_val > 0:
-                self._log_verbose(f"Column 'ResultValue': {num_missing_val} missing values dropped (not covered by detection limit).")
-            df = df[valid_value_mask]
 
         return df
 
