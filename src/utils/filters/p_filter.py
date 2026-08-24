@@ -1,21 +1,22 @@
+from typing import ClassVar
+
 import pandas as pd
+
 from .base_filter import BaseDataFilter
 
 
 class PhosphorusFilter(BaseDataFilter):
-    """Child filter for phosphorus variables. See README.md."""
-
-    VARIABLES = [
+    VARIABLES: ClassVar[list[str]] = [
         "Soluble Reactive Phosphorus (SRP)",
         "Orthophosphate",
         "Total Phosphorus, mixed forms",
     ]
 
     # Accepted fractions for phosphorus are different than the base filter, so we override the list here.
-    ACCEPTED_FRACTIONS = ["Filtered", "Filtered, lab", "Filtered, field", "Dissolved"]
+    ACCEPTED_FRACTIONS: ClassVar[list[str]] = ["Filtered", "Filtered, lab", "Filtered, field", "Dissolved"]
 
-    VALID_SPECIATIONS  = ["as P", "as PO4"]
-    DEFAULT_SPECIATION = "as P"
+    VALID_SPECIATIONS: ClassVar[list[str]]  = ["as P", "as PO4", "of PO4"]
+    DEFAULT_SPECIATION: ClassVar[str] = "as P"
 
     MOLAR_MASS_P   = 30.97    # g/mol
     MOLAR_MASS_PO4 = 94.971   # g/mol
@@ -54,7 +55,7 @@ class PhosphorusFilter(BaseDataFilter):
 
         # umol/L and mmol/L: molar mass depends on speciation
         for unit, scale in [("umol/L", 1_000), ("mmol/L", 1_000_000)]:
-            df.loc[(df["ResultUnit"] == unit) & (df["MethodSpeciation"] == "as PO4"), "ResultValue"] *= self.MOLAR_MASS_PO4 / scale
+            df.loc[(df["ResultUnit"] == unit) & (df["MethodSpeciation"].isin(["as PO4", "of PO4"])), "ResultValue"] *= self.MOLAR_MASS_PO4 / scale
             df.loc[(df["ResultUnit"] == unit) & (df["MethodSpeciation"] == "as P"),   "ResultValue"] *= self.MOLAR_MASS_P   / scale
 
         df["ResultUnit"] = "mg/L"
@@ -71,19 +72,19 @@ class PhosphorusFilter(BaseDataFilter):
             # ppm and mg/L require no conversion
 
             for unit, scale in [("umol/L", 1_000), ("mmol/L", 1_000_000)]:
-                df.loc[has_limit & (df[unit_col] == unit) & (df["MethodSpeciation"] == "as PO4"), limit_col] *= self.MOLAR_MASS_PO4 / scale
+                df.loc[has_limit & (df[unit_col] == unit) & (df["MethodSpeciation"].isin(["as PO4", "of PO4"])), limit_col] *= self.MOLAR_MASS_PO4 / scale
                 df.loc[has_limit & (df[unit_col] == unit) & (df["MethodSpeciation"] == "as P"),   limit_col] *= self.MOLAR_MASS_P   / scale
 
             df.loc[has_limit, unit_col] = "mg/L"
 
         # Step 4: unify speciation to 'as P'
-        df.loc[df["MethodSpeciation"] == "as PO4", "ResultValue"] *= self.PO4_TO_P
+        df.loc[df["MethodSpeciation"].isin(["as PO4", "of PO4"]), "ResultValue"] *= self.PO4_TO_P
 
         # Do the same for the detection limits
         if limit_col in df.columns and unit_col in df.columns:
             has_limit = df[limit_col].notna()
-            df.loc[has_limit & (df["MethodSpeciation"] == "as PO4"), limit_col] *= self.PO4_TO_P
+            df.loc[has_limit & (df["MethodSpeciation"].isin(["as PO4", "of PO4"])), limit_col] *= self.PO4_TO_P
 
-        df.loc[df["MethodSpeciation"] == "as PO4", "MethodSpeciation"] = "as P"
+        df.loc[df["MethodSpeciation"].isin(["as PO4", "of PO4"]), "MethodSpeciation"] = "as P"
         
         return df

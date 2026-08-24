@@ -1,10 +1,12 @@
+from typing import ClassVar
+
 import pandas as pd
+
 from .base_filter import BaseDataFilter
 
-class NitrogenFilter(BaseDataFilter):
-    """Child filter for nitrogen variables. See README.md."""
 
-    VARIABLES = [
+class NitrogenFilter(BaseDataFilter):
+    VARIABLES: ClassVar[list[str]] = [
         "Inorganic nitrogen (ammonia, nitrate and nitrite)",
         "Inorganic nitrogen (nitrate and nitrite)",
         "Nitrate",
@@ -13,7 +15,7 @@ class NitrogenFilter(BaseDataFilter):
         "Total Nitrogen, mixed forms",
     ]
 
-    ACCEPTED_FRACTIONS_BY_VARIABLE = {
+    ACCEPTED_FRACTIONS_BY_VARIABLE: ClassVar[dict[str, list[str]]] = {
         "Inorganic nitrogen (ammonia, nitrate and nitrite)": ["Filtered", "Filtered, lab", "Filtered, field", "Dissolved", "Unfiltered"],
         "Inorganic nitrogen (nitrate and nitrite)": ["Filtered", "Filtered, lab", "Filtered, field", "Dissolved", "Unfiltered"],
         "Nitrate": ["Filtered", "Filtered, lab", "Filtered, field", "Dissolved", "Unfiltered"],
@@ -22,8 +24,8 @@ class NitrogenFilter(BaseDataFilter):
         "Total Nitrogen, mixed forms": ["Unfiltered", "Total"],
     }
 
-    VALID_SPECIATIONS = ["as N", "as NO2", "as NO3"]
-    DEFAULT_SPECIATION = "as N"
+    VALID_SPECIATIONS: ClassVar[list[str]] = ["as N", "as NO2", "as NO3", "of NO3", "of Organic N"]
+    DEFAULT_SPECIATION: ClassVar[str] = "as N"
 
     MOLAR_MASS_N   = 14.01    # g/mol
     MOLAR_MASS_NO2 = 46.005   # g/mol
@@ -118,15 +120,15 @@ class NitrogenFilter(BaseDataFilter):
             df.loc[has_limit, unit_col] = "mg/L"
 
         # Step 4: unify speciation to 'as N'
-        df.loc[df["MethodSpeciation"] == "as NO2", "ResultValue"]     *= self.NO2_TO_N
-        df.loc[df["MethodSpeciation"] == "as NO3", "ResultValue"]     *= self.NO3_TO_N
+        df.loc[df["MethodSpeciation"] == "as NO2", "ResultValue"] *= self.NO2_TO_N
+        df.loc[df["MethodSpeciation"].isin(["as NO3", "of NO3"]), "ResultValue"] *= self.NO3_TO_N
 
         # Also unify the limit values
         if limit_col in df.columns and unit_col in df.columns:
             has_limit = df[limit_col].notna()
             df.loc[has_limit & (df["MethodSpeciation"] == "as NO2"), limit_col] *= self.NO2_TO_N
-            df.loc[has_limit & (df["MethodSpeciation"] == "as NO3"), limit_col] *= self.NO3_TO_N
+            df.loc[has_limit & (df["MethodSpeciation"].isin(["as NO3", "of NO3"])), limit_col] *= self.NO3_TO_N
 
-        df.loc[df["MethodSpeciation"].isin(["as NO2", "as NO3"]), "MethodSpeciation"] = "as N"
+        df.loc[df["MethodSpeciation"].isin(["as NO2", "as NO3", "of NO3", "of Organic N"]), "MethodSpeciation"] = "as N"
 
         return df
