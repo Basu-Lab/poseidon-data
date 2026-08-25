@@ -83,7 +83,7 @@ class BaseDataFilter:
     # Filter 2
     def remove_invalid_categories(self, df: pd.DataFrame) -> pd.DataFrame:
         if self.variable_name not in self.ACCEPTED_FRACTIONS_BY_VARIABLE:
-            raise ValueError(f"Variable '{self.variable_name}' not recognized in NitrogenFilter.")
+            raise ValueError(f"Variable '{self.variable_name}' not recognized.")
         
         accepted_fractions = self.ACCEPTED_FRACTIONS_BY_VARIABLE[self.variable_name]
 
