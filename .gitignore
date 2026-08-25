@@ -3,6 +3,7 @@
 notebooks/*
 **.bak
 notes/*
+data/GIS/*
 
 # Ignore data files
 *.csv
