@@ -63,13 +63,21 @@ def main():
                 lat = info.get('latitude')
                 lon = info.get('longitude')
                 crs = info.get('crs', 'UNKWN')
-                species = info.get('species')
+                
+                # Parse species into a flat list
+                species_raw = info.get('species')
+                if isinstance(species_raw, str):
+                    new_species = [species_raw]
+                elif isinstance(species_raw, list):
+                    new_species = species_raw
+                else:
+                    new_species = []
                 
                 if lat is None or lon is None:
                     print(f"Skipping station '{station}' in {path.name}: Missing coordinates.")
                     continue
                 
-                lon_wgs84, lat_wgs84 = get_wgs84_coordinates(lat, lon, crs) # Convert CRS to WGS84 if necessary
+                lon_wgs84, lat_wgs84 = get_wgs84_coordinates(lat, lon, crs)
                 
                 if station not in stations_dict:
                     stations_dict[station] = {
@@ -81,18 +89,16 @@ def main():
                         "properties": {
                             "gauge_id": info.get("location_id"),
                             "name": info.get("name"),
-                            "species": [species],
-                            "num_solutes": 1,
+                            "species": new_species.copy(), # 2. Initialize with our clean list
+                            "num_solutes": len(new_species),
                             "source_files": [path.name],
                             "original_crs": crs
                         }
                     }
                 else:
-                    # Station already exists, check coordinates and update properties
                     existing_feature = stations_dict[station]
                     existing_lon, existing_lat = existing_feature["geometry"]["coordinates"]
                     
-                    # Verify coordinates match within ~1 meter precision (1e-5 degrees)
                     if not (math.isclose(lon_wgs84, existing_lon, abs_tol=1e-5) and math.isclose(lat_wgs84, existing_lat, abs_tol=1e-5)):
                         print(
                             f"Warning: Coordinate mismatch for station '{station}' in {path.name}. "
@@ -100,12 +106,11 @@ def main():
                             f"New: ({lon_wgs84:.5f}, {lat_wgs84:.5f})"
                         )
                         
-                    # Append new species if not already recorded
-                    if species not in existing_feature["properties"]["species"]:
-                        existing_feature["properties"]["species"].append(species)
-                        existing_feature["properties"]["num_solutes"] += 1
+                    for s in new_species:
+                        if s not in existing_feature["properties"]["species"]:
+                            existing_feature["properties"]["species"].append(s)
+                            existing_feature["properties"]["num_solutes"] += 1
                         
-                    # Track files
                     if path.name not in existing_feature["properties"]["source_files"]:
                         existing_feature["properties"]["source_files"].append(path.name)
                 
