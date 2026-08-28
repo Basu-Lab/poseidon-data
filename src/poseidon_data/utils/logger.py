@@ -2,6 +2,7 @@ import logging
 import os
 import sys
 
+
 class ReportLogger:
     """
     A unified logger class that writes logs directly to a specified 

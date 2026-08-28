@@ -20,8 +20,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from utils.filters import BaseDataFilter, NitrogenFilter, PhosphorusFilter
-from utils.logger import ReportLogger
+from poseidon_data.utils.filters import BaseDataFilter, NitrogenFilter, PhosphorusFilter
+from poseidon_data.utils.logger import ReportLogger
 
 VARIABLES = {
     "Inorganic nitrogen (ammonia, nitrate and nitrite)": 'inorganic-nitrogen-ammonia-nitrate-and-nitrite',

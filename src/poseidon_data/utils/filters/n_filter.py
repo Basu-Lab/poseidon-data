@@ -2,7 +2,7 @@ from typing import ClassVar
 
 import pandas as pd
 
-from .base_filter import BaseDataFilter
+from poseidon_data.utils.filters.base_filter import BaseDataFilter
 
 
 class NitrogenFilter(BaseDataFilter):

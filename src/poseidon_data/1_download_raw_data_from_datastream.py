@@ -27,7 +27,7 @@ from requests.exceptions import RequestException, Timeout
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from utils.logger import ReportLogger
+from poseidon_data.utils.logger import ReportLogger
 
 load_dotenv()
 

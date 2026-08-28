@@ -24,5 +24,9 @@ dependencies = [
     "tqdm>=4.67.3",
 ]
 
+[build-system]
+requires = ["uv_build>=0.11.22,<0.12.0"]
+build-backend = "uv_build"
+
 [tool.uv.sources]
 datastream-py = { git = "https://github.com/datastreamapp/datastream-py" }

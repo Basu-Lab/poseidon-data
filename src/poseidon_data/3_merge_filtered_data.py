@@ -46,7 +46,7 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from utils.logger import ReportLogger
+from poseidon_data.utils.logger import ReportLogger
 
 # {species: [constituent]}
 SPECIES: dict[str, list[str]] = {
