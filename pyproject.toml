@@ -24,6 +24,11 @@ dependencies = [
     "tqdm>=4.67.3",
 ]
 
+[project.scripts]
+1-download = "poseidon_data.download:main"
+2-filter = "poseidon_data.filter:main"
+3-merge = "poseidon_data.merge:main"
+
 [build-system]
 requires = ["uv_build>=0.11.22,<0.12.0"]
 build-backend = "uv_build"
