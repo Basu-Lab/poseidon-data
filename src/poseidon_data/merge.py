@@ -17,11 +17,14 @@ Example
 
 Note
 ----
-This script assumes that the filtered data directory is inside the same folder as the 'raw' directory which contains
-the corresponding 'locations_<var>.csv' files. The script will look for these location files to assign the station
-metadata (name, lat, lon, crs) to the merged output.
+This script assumes that the filtered data directory is inside the same folder as the 'preprocessed'
+(or 'raw') directory which contains the corresponding 'locations_<var>.csv' files. The script will check
+'preprocessed/' first, and fall back to 'raw/' to assign station metadata (name, lat, lon, crs) to the merged output.
 
 data/2026-06-03
+├── preprocessed (optional)
+│   ├── locations_<var>.csv
+│   └── ...
 ├── filtered
 │   ├── observations_<var>.csv
 │   ├── stats_<var>.json
@@ -135,21 +138,28 @@ def load_filtered_csv(filtered_dir: Path, variable: str, logger: ReportLogger) -
 
 
 def load_locations(filtered_dir: Path, variable: str, logger: ReportLogger) -> pd.DataFrame | None:
-    """Load the locations CSV for a given variable from the sibling raw/ directory.
+    """Load the locations CSV for a given variable, checking preprocessed/ first, then raw/.
 
     Returns a DataFrame indexed by 'Id' with columns Name, Latitude, Longitude,
     and HorizontalCoordinateReferenceSystem, or None if the file is not found.
     """
     stem = VARIABLE_TO_STEM[variable]
-    raw_dir = filtered_dir.parent / "raw"
-    path_locations = raw_dir / f"locations_{stem}.csv"
+
+    # Priority 1: preprocessed directory
+    path_locations = filtered_dir.parent / "preprocessed" / f"locations_{stem}.csv"
+
+    # Priority 2: fallback to raw directory
     if not path_locations.exists():
-        logger.warning(f"Locations file not found for variable '{variable}'.")
+        path_locations = filtered_dir.parent / "raw" / f"locations_{stem}.csv"
+
+    if not path_locations.exists():
+        logger.warning(f"Locations file not found for variable '{variable}' in preprocessed/ or raw/.")
         return None
+
     df = pd.read_csv(path_locations, low_memory=False)
     cols_to_keep = ["Id", "Name", "Latitude", "Longitude", "HorizontalCoordinateReferenceSystem"]
-    df   = df[[c for c in cols_to_keep if c in df.columns]].set_index("Id")
-    logger.info(f"Loaded {len(df):,} locations for '{variable}' from {path_locations.name}")
+    df = df[[c for c in cols_to_keep if c in df.columns]].set_index("Id")
+    logger.info(f"Loaded {len(df):,} locations for '{variable}' from {path_locations.parent.name}/{path_locations.name}")
     return df
 
 
