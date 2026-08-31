@@ -1,6 +1,6 @@
 """
 Apply the appropiate filters to the raw data from DataSream.
-The filtering process is documented in the README.md file at `src/utils/filters/README.md`.
+The filtering process is documented in the README.md file at `docs`.
 This is a CLI script that takes the path to the raw observations .csv as an argument and outputs the filtered data to
 `data/<date>/filtered/` with the same filename. A log is saved in the same folder.
 
@@ -10,7 +10,8 @@ Metadata:
 
 Usage
 -----
-    python src/2_filter_raw_data_from_datastream.py <path_to_observations_csv>
+    2-filter <path_to_observations_csv>
+    uv run 2-filter <path_to_observations_csv>
 """
 
 import argparse

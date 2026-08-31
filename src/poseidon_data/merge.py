@@ -9,11 +9,11 @@ Metadata:
 
 Usage
 -----
-    python src/3_merge_filtered_data.py <path_to_filtered_dir>
+    uv run 3-merge <path_to_filtered_dir>
 
 Example
 -------
-    python src/3_merge_filtered_data.py data/2026-06-03/filtered/
+    uv run 3-merge data/2026-06-03/filtered/
 
 Note
 ----
