@@ -1,11 +1,37 @@
 import argparse
 import json
+import re
 from pathlib import Path
 
 import geopandas as gpd
+import numpy as np
+import pandas as pd
 
 PATH_WQ = Path("/Users/manuel/Projects/poseidon-data/data/GIS/station_locations-wq.geojson")
 PATH_HYDAT = Path("/Users/manuel/Projects/basin-factory/data/HYDAT/polygons/HYDAT_Stations.geojson")
+
+def flatten_species(raw_val) -> list[str]:
+    """Recursively extracts clean species tokens from any list, array, or string representation."""
+    if raw_val is None or pd.isna(raw_val) is True:
+        return []
+
+    # Handle iterable structures (lists, tuples, sets, numpy arrays, pandas Series)
+    if isinstance(raw_val, (list, tuple, set, np.ndarray, pd.Series)):
+        flat = []
+        for item in raw_val:
+            flat.extend(flatten_species(item))
+        return list(dict.fromkeys(flat))  # Preserve unique items in order
+
+    # Convert whatever remains to string
+    val_str = str(raw_val).strip()
+    if not val_str or val_str.lower() in {"nan", "none", "<na>"}:
+        return []
+
+    # Extract clean tokens matching hyphenated variable names (e.g., 'total-phosphorus')
+    matches = re.findall(r"[a-zA-Z0-9\-]+", val_str)
+    
+    # Exclude stray punctuation or container artifacts if any matched
+    return [m for m in matches if m not in {"array", "list", "dtype", "object"}]
 
 def main() -> None:
     # Parse input paths
@@ -30,13 +56,17 @@ def main() -> None:
         if wq_station.empty:
             print(f"Warning: WQ station with gauge_id {wq_id} not found in WQ stations file.")
             continue
+
+        raw_species = wq_station.iloc[0]["species"]
+        species_clean = flatten_species(raw_species)
+        
         station_info = {
             "gauge_id": wq_id, # str
             "name": wq_station.iloc[0]["name"], # str
             "type": 'WQ', # str
             "status": "active", # str
             "num_solutes": wq_station.iloc[0]["num_solutes"], # int
-            "species": wq_station.iloc[0]["species"], # list
+            "species": species_clean, # list
             "latitude": wq_station.iloc[0].geometry.y, # float
             "longitude": wq_station.iloc[0].geometry.x, # float
         }
