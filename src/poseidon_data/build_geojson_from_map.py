@@ -7,7 +7,6 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-PATH_WQ = Path("/Users/manuel/Projects/poseidon-data/data/GIS/station_locations-wq.geojson")
 PATH_HYDAT = Path("/Users/manuel/Projects/basin-factory/data/HYDAT/polygons/HYDAT_Stations.geojson")
 
 def flatten_species(raw_val) -> list[str]:
@@ -37,7 +36,7 @@ def main() -> None:
     # Parse input paths
     parser = argparse.ArgumentParser()
     parser.add_argument("path_to_map", type=str, help="Path to the map file (JSON)")
-    parser.add_argument("-wq", type=str, help="Path to the WQ stations file (GeoJSON)", default=PATH_WQ)
+    parser.add_argument("-wq", type=str, help="Path to the WQ stations file (GeoJSON)")
     parser.add_argument("-q", type=str, help="Path to the Q stations file (GeoJSON)", default=PATH_HYDAT)
     args = parser.parse_args()
 
