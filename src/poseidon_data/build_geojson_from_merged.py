@@ -128,9 +128,13 @@ def main():
         "type": "FeatureCollection",
         "features": features
     }
-    
-    path_output = Path(args.output) if args.output else Path(".")
+
+    # Write the output GeoJSON
+    path_output = Path(args.output) if args.output else (Path(args.input_dir).parent / "gis")
+    if not path_output.exists():
+        path_output.mkdir(parents=True, exist_ok=True)
     path_output = path_output / "station_locations-wq.geojson"
+
     with path_output.open("w") as f:
         json.dump(geojson_output, f, indent=1)
         
