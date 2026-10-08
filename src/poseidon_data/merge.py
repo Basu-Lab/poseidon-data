@@ -132,17 +132,13 @@ def load_filtered_csv(filtered_dir: Path, variable: str, logger: ReportLogger) -
     """Load the filtered CSV for a given variable."""
     stem = VARIABLE_TO_STEM[variable]
     path = filtered_dir / f"observations_{stem}.csv"
-    df   = pd.read_csv(path, low_memory=False)
+    df = pd.read_csv(path, low_memory=False, dtype={"LocationId": str})
     logger.info(f"Loaded {len(df):,} observations for '{variable}' from {path.name}")
     return df
 
 
 def load_locations(filtered_dir: Path, variable: str, logger: ReportLogger) -> pd.DataFrame | None:
-    """Load the locations CSV for a given variable, checking preprocessed/ first, then raw/.
-
-    Returns a DataFrame indexed by 'Id' with columns Name, Latitude, Longitude,
-    and HorizontalCoordinateReferenceSystem, or None if the file is not found.
-    """
+    """Load the locations CSV for a given variable, checking preprocessed/ first, then raw/."""
     stem = VARIABLE_TO_STEM[variable]
 
     # Priority 1: preprocessed directory
@@ -151,12 +147,16 @@ def load_locations(filtered_dir: Path, variable: str, logger: ReportLogger) -> p
     # Priority 2: fallback to raw directory
     if not path_locations.exists():
         path_locations = filtered_dir.parent / "raw" / f"locations_{stem}.csv"
+        
+    # Priority 3: fallback to our new consolidated folders
+    if not path_locations.exists():
+        path_locations = filtered_dir.parent / "raw_compiled" / f"locations_{stem}.csv"
 
     if not path_locations.exists():
-        logger.warning(f"Locations file not found for variable '{variable}' in preprocessed/ or raw/.")
+        logger.warning(f"Locations file not found for variable '{variable}' in expected directories.")
         return None
 
-    df = pd.read_csv(path_locations, low_memory=False)
+    df = pd.read_csv(path_locations, low_memory=False, dtype={"Id": str})    
     cols_to_keep = ["Id", "Name", "Latitude", "Longitude", "HorizontalCoordinateReferenceSystem"]
     df = df[[c for c in cols_to_keep if c in df.columns]].set_index("Id")
     logger.info(f"Loaded {len(df):,} locations for '{variable}' from {path_locations.parent.name}/{path_locations.name}")
@@ -234,7 +234,7 @@ def merge_species(
         if loc_df is None:
             continue
         for loc_id, row in loc_df.iterrows():
-            station_meta[loc_id] = {
+            station_meta[str(loc_id)] = {
                 "name": row.get("Name"),
                 "latitude": row.get("Latitude"),
                 "longitude": row.get("Longitude"),
@@ -332,7 +332,7 @@ def merge_species(
         stats["5 - Min years gate"]["num_stations"] += 1
 
         # If a station passes all checks, add it to the final JSON output
-        meta = station_meta.get(station, {})
+        meta = station_meta.get(str(station), {})
         json_all_stations[str(station)] = {
             "location_id": str(station),
             "name":        meta.get("name"),
