@@ -157,11 +157,11 @@ def main():
     solute = ts_dir.name
     path_timeseries = ts_dir.parent
     path_project = path_timeseries.parent
-    path_results = path_project / "results"
+    path_results_base = path_project / "results"
     path_merged = path_project / "merged"
 
-    path_results.mkdir(parents=True, exist_ok=True)
-    report_file_path = path_results / "report.txt"
+    path_results_base.mkdir(parents=True, exist_ok=True)
+    report_file_path = path_results_base / f"report_{solute}.txt"
 
     # Initialize report file with a header if it does not already exist
     if not report_file_path.exists():
@@ -171,12 +171,12 @@ def main():
             f.write("=" * 60 + "\n\n")
 
     files_ts = sorted(ts_dir.glob("*.csv"))
+    files_ts = files_ts[:10] # Limit to first 10 files for testing purposes; remove or adjust as needed.
     if not files_ts:
         print(f"No CSV files found in '{ts_dir}'. Exiting.")
         sys.exit(0)
-    files_ts = files_ts[:5] # Limit to first 5 stations for testing
 
-    out_solute_dir = path_results / solute
+    out_solute_dir = path_results_base / solute
     out_solute_dir.mkdir(parents=True, exist_ok=True)
 
     # Load station metadata lookup
@@ -186,7 +186,7 @@ def main():
         with metadata_file.open("r", encoding="utf-8") as f:
             metadata_dict = json.load(f)
 
-    summary_path = path_results / f"summary_{solute}.json"
+    summary_path = path_results_base / f"summary_{solute}.json"
 
     # Load existing summary cache to avoid re-reading finished stations
     existing_summary_ids = set()
@@ -197,6 +197,11 @@ def main():
         except Exception:
             existing_summary_ids = set()
 
+    # Reporting Trackers
+    total_stations = len(files_ts)
+    discarded_count = 0
+    poor_fit_count = 0
+
     pbar = tqdm(
         files_ts,
         desc=f"Processing {solute:<16}",
@@ -205,7 +210,7 @@ def main():
         dynamic_ncols=True,
     )
 
-    tqdm.write(f"Processing {len(files_ts)} stations for solute: {solute}")
+    tqdm.write(f"Processing {total_stations} stations for solute: {solute}")
     for file_path in pbar:
         gauge_id = file_path.stem
         out_csv_path = out_solute_dir / f"{gauge_id}.csv"
@@ -240,6 +245,12 @@ def main():
                     
                     metrics = calculate_diagnostics(df_wq, df_kalman)
 
+                    # Check for poor fit
+                    d_flux = metrics.get("d_fluxbias")
+                    d_rat = metrics.get("d_ratio")
+                    if (d_flux is not None and abs(d_flux) > 10.0) or (d_rat is not None and d_rat > 0.7):
+                        poor_fit_count += 1
+
                     st_meta = metadata_dict.get(gauge_id, {})
                     station_record = {
                         "location_id": st_meta.get("location_id", gauge_id),
@@ -260,6 +271,18 @@ def main():
 
                     append_to_summary_json(summary_path, gauge_id, station_record)
                     existing_summary_ids.add(gauge_id)
+                except Exception:
+                    pass
+            else:
+                # If it already exists in the summary, load the JSON to check if it was a poor fit
+                try:
+                    with summary_path.open("r", encoding="utf-8") as f:
+                        cached_summary = json.load(f)
+                        cached_metrics = cached_summary.get(gauge_id, {})
+                        d_flux = cached_metrics.get("d_fluxbias")
+                        d_rat = cached_metrics.get("d_ratio")
+                        if (d_flux is not None and abs(d_flux) > 10.0) or (d_rat is not None and d_rat > 0.7):
+                            poor_fit_count += 1
                 except Exception:
                     pass
             continue
@@ -330,6 +353,12 @@ def main():
 
             metrics = calculate_diagnostics(df_wq, df_kalman)
 
+            # Check for poor fit
+            d_flux = metrics.get("d_fluxbias")
+            d_rat = metrics.get("d_ratio")
+            if (d_flux is not None and abs(d_flux) > 10.0) or (d_rat is not None and d_rat > 0.7):
+                poor_fit_count += 1
+
             # Station metadata extraction
             st_meta = metadata_dict.get(gauge_id, {})
             station_record = {
@@ -353,11 +382,29 @@ def main():
             existing_summary_ids.add(gauge_id)
 
         except ValueError as e:
+            discarded_count += 1
             append_to_report(report_file_path, solute, f"Station {gauge_id}: {e}")
         except Exception as e:
+            discarded_count += 1
             append_to_report(report_file_path, solute, f"Station {gauge_id} (Unexpected error): {e}")
 
-    print(f"\nProcessing complete. Report saved to: {report_file_path}")
+    # Generate and append the final summary table
+    summary_report = (
+        f"\n{'-'*60}\n"
+        f"RUN SUMMARY FOR: {solute.upper()}\n"
+        f"{'-'*60}\n"
+        f"{'Total stations (CSV files)':<40}: {total_stations}\n"
+        f"{'Discarded due to errors':<40}: {discarded_count}\n"
+        f"{'Poor fit (bias > 10% or ratio > 0.7)':<40}: {poor_fit_count}\n"
+        f"{'Valid / Reliable stations':<40}: {total_stations - discarded_count - poor_fit_count}\n"
+        f"{'-'*60}\n"
+    )
+
+    with report_file_path.open("a", encoding="utf-8") as f:
+        f.write(summary_report)
+
+    print(summary_report)
+    print(f"Processing complete. Report saved to: {report_file_path}")
 
 
 if __name__ == "__main__":
