@@ -85,7 +85,7 @@ def append_to_summary_json(summary_file_path: Path, gauge_id: str, record: dict)
 def calculate_diagnostics(df_wq: pd.DataFrame, df_kalman: pd.DataFrame) -> dict:
     """
     Computes Flux Bias, SD Ratio, RMSE, and R2 using observed Conc and modeled 
-    WRTDS (ConcBase) / WRTDS-K (ConcKalman).
+    WRTDS (ConcHat) / WRTDS-K (ConcKalman).
     """
     default_metrics = {
         "d_fluxbias": None, "d_ratio": None,
@@ -95,11 +95,11 @@ def calculate_diagnostics(df_wq: pd.DataFrame, df_kalman: pd.DataFrame) -> dict:
 
     obs = df_wq[["Conc", "Q"]].rename(columns={"Conc": "C_obs", "Q": "Q_obs"})
 
-    if "ConcBase" not in df_kalman.columns or "ConcKalman" not in df_kalman.columns:
+    if "ConcHat" not in df_kalman.columns or "ConcKalman" not in df_kalman.columns:
         return default_metrics
 
-    preds = df_kalman[["ConcBase", "ConcKalman"]].rename(
-        columns={"ConcBase": "C_sim_base", "ConcKalman": "C_sim_kalman"}
+    preds = df_kalman[["ConcHat", "ConcKalman"]].rename(
+        columns={"ConcHat": "C_sim_base", "ConcKalman": "C_sim_kalman"}
     )
 
     merged = obs.join(preds).dropna()
@@ -107,14 +107,18 @@ def calculate_diagnostics(df_wq: pd.DataFrame, df_kalman: pd.DataFrame) -> dict:
     if len(merged) < 2:
         return default_metrics
 
-    # --- 1. Flux Bias (D_fluxbias) ---
+    # --- 1. Flux Bias (D_fluxbias) - Requires concurrent days ---
     L_sim_WRTDS = np.sum(merged["C_sim_base"] * merged["Q_obs"])
     L_obs = np.sum(merged["C_obs"] * merged["Q_obs"])
     d_fluxbias = ((L_sim_WRTDS - L_obs) / L_sim_WRTDS) * 100.0 if L_sim_WRTDS != 0 else None
 
-    # --- 2. Ratio of Standard Deviations (D_ratio) ---
-    std_obs = np.std(merged["C_obs"], ddof=1)
-    std_kalman = np.std(merged["C_sim_kalman"], ddof=1)
+    # --- 2. Ratio of Standard Deviations (D_ratio) - Requires full datasets ---
+    # Calculate SD of observations using the un-joined, raw observations
+    std_obs = np.std(obs["C_obs"].dropna(), ddof=1)
+    
+    # Calculate SD of Kalman using the ENTIRE daily prediction time series
+    std_kalman = np.std(df_kalman["ConcKalman"].dropna(), ddof=1)
+    
     d_ratio = (std_obs / std_kalman) if std_kalman != 0 else None
 
     # --- 3. RMSE and R2 Helper ---
@@ -161,7 +165,7 @@ def main():
     path_merged = path_project / "merged"
 
     path_results_base.mkdir(parents=True, exist_ok=True)
-    report_file_path = path_results_base / f"report_{solute}.txt"
+    report_file_path = path_results_base / "report.txt"
 
     # Initialize report file with a header if it does not already exist
     if not report_file_path.exists():
@@ -171,7 +175,6 @@ def main():
             f.write("=" * 60 + "\n\n")
 
     files_ts = sorted(ts_dir.glob("*.csv"))
-    files_ts = files_ts[:10] # Limit to first 10 files for testing purposes; remove or adjust as needed.
     if not files_ts:
         print(f"No CSV files found in '{ts_dir}'. Exiting.")
         sys.exit(0)
@@ -203,7 +206,7 @@ def main():
     poor_fit_count = 0
 
     pbar = tqdm(
-        files_ts,
+        files_ts[:10],
         desc=f"Processing {solute:<16}",
         unit="station",
         ascii=True,
@@ -319,8 +322,8 @@ def main():
                 df_kalman = kalman.filter(df_wq, df_q)
 
             # Assign the base WRTDS concentration into the Kalman dataframe
-            c_base_col = "Conc" if "Conc" in df_base.columns else df_base.columns[0]
-            df_kalman["ConcBase"] = df_base[c_base_col]
+            # It expects ConcHat since that is the output of model.predict()
+            df_kalman["ConcHat"] = df_base["ConcHat"]
 
             # Discrete concentration sampling statistics
             conc_series = df_raw["Conc"].dropna()
@@ -341,7 +344,7 @@ def main():
                 df_kalman["Q"] * df_kalman["ConcKalman"] * SECONDS_PER_DAY_KG_CONV
             )
 
-            # Export trimmed CSV (now including 'ConcBase')
+            # Export trimmed CSV (now including 'ConcHat')
             df_kalman.to_csv(out_csv_path, date_format="%Y-%m-%d")
 
             # Compute total annual load per year (kg/year)
