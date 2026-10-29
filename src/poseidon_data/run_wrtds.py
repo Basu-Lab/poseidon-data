@@ -253,7 +253,7 @@ def main():
         with report_file_path.open("w", encoding="utf-8") as f:
             f.write("=" * 60 + "\nWRTDS-Kalman Processing: Skipped Stations Report\n" + "=" * 60 + "\n\n")
 
-    files_ts = sorted(ts_dir.glob("*.csv"))[:10]
+    files_ts = sorted(ts_dir.glob("*.csv"))
     if not files_ts:
         print(f"No CSV files found in '{ts_dir}'. Exiting.")
         sys.exit(0)
