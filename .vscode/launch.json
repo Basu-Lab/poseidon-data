@@ -2,19 +2,23 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Debug current file",
+            "name": "Debug WRTDS",
             "type": "debugpy",
             "request": "launch",
-            "program": "${file}",
-            "console": "integratedTerminal"
-        },
-        {
-            "name": "Debug current file with arguments",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${file}",
+            "program": "${workspaceFolder}/src/poseidon_data/run_wrtds.py",
             "console": "integratedTerminal",
-            "args": "${command:pickArgs}"
+            "args": [
+                "${input:tsPath}"
+            ],
+            "justMyCode": true
+        }
+    ],
+    "inputs": [
+        {
+            "id": "tsPath",
+            "type": "promptString",
+            "description": "Path to the solute timeseries directory:",
+            "default": "data/consolidated/2026-10-07/timeseries/nitrate"
         }
     ]
 }
