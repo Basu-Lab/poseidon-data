@@ -151,6 +151,15 @@ def calculate_diagnostics(df_wq: pd.DataFrame, df_kalman: pd.DataFrame) -> dict:
     }
 
 
+def check_annual_mean_below_max_obs(df_kalman: pd.DataFrame) -> list[int]:
+    """Returns years (with observations) where mean ConcKalman >= max observed Conc."""
+    annual = df_kalman.groupby(df_kalman.index.year).agg(
+        mean_kalman=("ConcKalman", "mean"), max_obs=("ConcObs", "max")
+    )
+    annual = annual.dropna(subset=["max_obs"])
+    return [int(y) for y in annual.index[annual["mean_kalman"] >= annual["max_obs"]]]
+
+
 def process_station(
     file_path: Path, out_csv_path: Path, metadata_dict: dict, gauge_id: str
 ) -> tuple[dict, bool]:
@@ -230,6 +239,9 @@ def process_station(
     # Diagnostics
     metrics = calculate_diagnostics(df_wq, df_kalman)
 
+    # Informational only: not part of is_poor_fit
+    years_mean_above_max_obs = check_annual_mean_below_max_obs(df_kalman)
+
     d_flux = metrics.get("d_fluxbias")
     d_rat = metrics.get("d_ratio")
 
@@ -256,10 +268,25 @@ def process_station(
         "r2_base": metrics["r2_base"],
         "rmse_kalman": metrics["rmse_kalman"],
         "r2_kalman": metrics["r2_kalman"],
+        "years_mean_above_max_obs": years_mean_above_max_obs,
         "annual_load_kg": annual_loads_dict,
     }
 
     return station_record, is_poor_fit
+
+
+def log_mean_above_max_obs(
+    report_file_path: Path, solute: str, gauge_id: str, station_record: dict
+) -> None:
+    """Logs years where the annual mean ConcKalman is not below the max observation."""
+    years = station_record.get("years_mean_above_max_obs")
+    if years:
+        append_to_report(
+            report_file_path,
+            solute,
+            f"Station {gauge_id} (Warning): annual mean ConcKalman >= max observed Conc "
+            f"in years {', '.join(map(str, years))}",
+        )
 
 
 def main():
@@ -339,6 +366,9 @@ def main():
                         file_path, out_csv_path, metadata_dict, gauge_id
                     )
                     append_to_summary_json(summary_path, gauge_id, station_record)
+                    log_mean_above_max_obs(
+                        report_file_path, solute, gauge_id, station_record
+                    )
                     existing_summary_ids.add(gauge_id)
                     if is_poor_fit:
                         poor_fit_count += 1
@@ -359,6 +389,7 @@ def main():
                 file_path, out_csv_path, metadata_dict, gauge_id
             )
             append_to_summary_json(summary_path, gauge_id, station_record)
+            log_mean_above_max_obs(report_file_path, solute, gauge_id, station_record)
             existing_summary_ids.add(gauge_id)
             if is_poor_fit:
                 poor_fit_count += 1
