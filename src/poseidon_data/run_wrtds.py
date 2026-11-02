@@ -66,7 +66,9 @@ def append_to_report(report_file_path: Path, solute: str, message: str) -> None:
         f.write(f"[{solute}] {message}\n")
 
 
-def append_to_summary_json(summary_file_path: Path, gauge_id: str, record: dict) -> None:
+def append_to_summary_json(
+    summary_file_path: Path, gauge_id: str, record: dict
+) -> None:
     """Reads, updates, and atomically rewrites the summary JSON after each successful station."""
     current_summary = {}
     if summary_file_path.exists():
@@ -85,9 +87,12 @@ def append_to_summary_json(summary_file_path: Path, gauge_id: str, record: dict)
 def calculate_diagnostics(df_wq: pd.DataFrame, df_kalman: pd.DataFrame) -> dict:
     """Computes Flux Bias, SD Ratio, RMSE, and R2."""
     default_metrics = {
-        "d_fluxbias": None, "d_ratio": None,
-        "rmse_base": None, "r2_base": None,
-        "rmse_kalman": None, "r2_kalman": None
+        "d_fluxbias": None,
+        "d_ratio": None,
+        "rmse_base": None,
+        "r2_base": None,
+        "rmse_kalman": None,
+        "r2_kalman": None,
     }
 
     obs = df_wq[["Conc", "Q"]].rename(columns={"Conc": "C_obs", "Q": "Q_obs"})
@@ -107,24 +112,34 @@ def calculate_diagnostics(df_wq: pd.DataFrame, df_kalman: pd.DataFrame) -> dict:
     # --- 1. Flux Bias (D_fluxbias) ---
     L_sim_WRTDS = np.sum(merged["C_sim_base"] * merged["Q_obs"])
     L_obs = np.sum(merged["C_obs"] * merged["Q_obs"])
-    d_fluxbias = ((L_sim_WRTDS - L_obs) / L_sim_WRTDS) * 100.0 if L_sim_WRTDS != 0 else None
+    d_fluxbias = (
+        ((L_sim_WRTDS - L_obs) / L_sim_WRTDS) * 100.0 if L_sim_WRTDS != 0 else None
+    )
 
     # --- 2. Ratio of Standard Deviations (D_ratio) ---
     std_obs = np.std(obs["C_obs"].dropna(), ddof=1)
-    std_kalman = np.std(df_kalman["C_sim_kalman"].dropna(), ddof=1) if "C_sim_kalman" in df_kalman.columns else np.std(preds["C_sim_kalman"].dropna(), ddof=1)
+    std_kalman = (
+        np.std(df_kalman["C_sim_kalman"].dropna(), ddof=1)
+        if "C_sim_kalman" in df_kalman.columns
+        else np.std(preds["C_sim_kalman"].dropna(), ddof=1)
+    )
     d_ratio = (std_obs / std_kalman) if std_kalman != 0 else None
 
     # --- 3. RMSE and R2 Helper ---
     def get_rmse_r2(o, p):
         res = o - p
-        rmse = np.sqrt(np.mean(res ** 2))
-        ss_res = np.sum(res ** 2)
+        rmse = np.sqrt(np.mean(res**2))
+        ss_res = np.sum(res**2)
         ss_tot = np.sum((o - np.mean(o)) ** 2)
         r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0 else None
         return float(rmse), float(r2) if r2 is not None else None
 
-    rmse_base, r2_base = get_rmse_r2(merged["C_obs"].to_numpy(), merged["C_sim_base"].to_numpy())
-    rmse_kalman, r2_kalman = get_rmse_r2(merged["C_obs"].to_numpy(), merged["C_sim_kalman"].to_numpy())
+    rmse_base, r2_base = get_rmse_r2(
+        merged["C_obs"].to_numpy(), merged["C_sim_base"].to_numpy()
+    )
+    rmse_kalman, r2_kalman = get_rmse_r2(
+        merged["C_obs"].to_numpy(), merged["C_sim_kalman"].to_numpy()
+    )
 
     return {
         "d_fluxbias": round(float(d_fluxbias), 4) if d_fluxbias is not None else None,
@@ -137,18 +152,15 @@ def calculate_diagnostics(df_wq: pd.DataFrame, df_kalman: pd.DataFrame) -> dict:
 
 
 def process_station(
-    file_path: Path, 
-    out_csv_path: Path, 
-    metadata_dict: dict, 
-    gauge_id: str
+    file_path: Path, out_csv_path: Path, metadata_dict: dict, gauge_id: str
 ) -> tuple[dict, bool]:
     """Handles the core loading, fitting, filtering, and metric calculation for a single station."""
-    
+
     df_q, df_wq, df_raw = load_csv(file_path)
     df_q.index = pd.to_datetime(df_q.index).normalize()
     df_wq.index = pd.to_datetime(df_wq.index).normalize()
     df_wq = df_wq.loc[df_wq.index.isin(df_q.index)]
-    df_q = df_q.loc[df_wq.index.min():df_wq.index.max()]
+    df_q = df_q.loc[df_wq.index.min() : df_wq.index.max()]
 
     # Fit and Filter
     with silence_inner_tqdm():
@@ -170,8 +182,24 @@ def process_station(
         )
         df_kalman = kalman.filter(df_wq, df_q)
 
-    # Attach base predictions
+    # Attach columns of other DataFrames to df_kalman for saving
+    df_kalman["ConcObs"] = df_wq["Conc"]
+    df_kalman["Uncen"] = df_wq["Uncen"]
     df_kalman["ConcHat"] = df_base["ConcHat"]
+
+    # Sort the columns of df_kalman before saving
+    col_order = [
+        "DecYear",
+        "Q",
+        "LogQ",
+        "ConcObs",
+        "Uncen",
+        "yHat",
+        "SE",
+        "ConcHat",
+        "ConcKalman",
+    ]
+    df_kalman = df_kalman[col_order]
 
     # Generate sampling statistics and trim timeline
     conc_series = df_raw["Conc"].dropna()
@@ -180,17 +208,20 @@ def process_station(
         min_year, max_year = int(years.min()), int(years.max())
         record_range = f"{min_year}-{max_year}"
         median_obs_per_year = float(conc_series.groupby(years).count().median())
-        df_kalman = df_kalman.loc[f"{min_year}-01-01":f"{max_year}-12-31"]
+        df_kalman = df_kalman.loc[f"{min_year}-01-01" : f"{max_year}-12-31"]
     else:
         record_range = "N/A"
         median_obs_per_year = 0.0
 
     # Compute Daily Loads
-    df_kalman["Load"] = df_kalman["Q"] * df_kalman["ConcKalman"] * SECONDS_PER_DAY_KG_CONV
-    
+    df_kalman["Load"] = (
+        df_kalman["Q"] * df_kalman["ConcKalman"] * SECONDS_PER_DAY_KG_CONV
+    )
+
     annual_loads = df_kalman["Load"].resample("YE").sum()
     annual_loads_dict = {
-        str(year): round(val, 3) for year, val in zip(annual_loads.index.year, annual_loads)
+        str(year): round(val, 3)
+        for year, val in zip(annual_loads.index.year, annual_loads)
     }
 
     # Save to disk
@@ -201,7 +232,7 @@ def process_station(
 
     d_flux = metrics.get("d_fluxbias")
     d_rat = metrics.get("d_ratio")
-    
+
     # Updated Poor Fit Logic: rat < 0.5 or rat > 1.5
     is_poor_fit = False
     if d_flux is not None and abs(d_flux) > 10.0:
@@ -232,7 +263,9 @@ def process_station(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run WRTDS and WRTDS-K on a specific solute timeseries directory.")
+    parser = argparse.ArgumentParser(
+        description="Run WRTDS and WRTDS-K on a specific solute timeseries directory."
+    )
     parser.add_argument("ts_dir", type=Path, help="Path to timeseries directory.")
     args = parser.parse_args()
 
@@ -251,9 +284,14 @@ def main():
 
     if not report_file_path.exists():
         with report_file_path.open("w", encoding="utf-8") as f:
-            f.write("=" * 60 + "\nWRTDS-Kalman Processing: Skipped Stations Report\n" + "=" * 60 + "\n\n")
+            f.write(
+                "=" * 60
+                + "\nWRTDS-Kalman Processing: Skipped Stations Report\n"
+                + "=" * 60
+                + "\n\n"
+            )
 
-    files_ts = sorted(ts_dir.glob("*.csv"))
+    files_ts = sorted(ts_dir.glob("*.csv"))[:10]
     if not files_ts:
         print(f"No CSV files found in '{ts_dir}'. Exiting.")
         sys.exit(0)
@@ -280,7 +318,13 @@ def main():
     discarded_count = 0
     poor_fit_count = 0
 
-    pbar = tqdm(files_ts, desc=f"Processing {solute:<16}", unit="station", ascii=True, dynamic_ncols=True)
+    pbar = tqdm(
+        files_ts,
+        desc=f"Processing {solute:<16}",
+        unit="station",
+        ascii=True,
+        dynamic_ncols=True,
+    )
 
     for file_path in pbar:
         gauge_id = file_path.stem
@@ -291,7 +335,9 @@ def main():
             if out_csv_path.exists() and out_csv_path.stat().st_size > 0:
                 if gauge_id not in existing_summary_ids:
                     # File exists but isn't in JSON, reconstruct the record
-                    station_record, is_poor_fit = process_station(file_path, out_csv_path, metadata_dict, gauge_id)
+                    station_record, is_poor_fit = process_station(
+                        file_path, out_csv_path, metadata_dict, gauge_id
+                    )
                     append_to_summary_json(summary_path, gauge_id, station_record)
                     existing_summary_ids.add(gauge_id)
                     if is_poor_fit:
@@ -302,12 +348,16 @@ def main():
                         cached_metrics = json.load(f).get(gauge_id, {})
                         d_flux = cached_metrics.get("d_fluxbias")
                         d_rat = cached_metrics.get("d_ratio")
-                        if (d_flux is not None and abs(d_flux) > 10.0) or (d_rat is not None and (d_rat < 0.5 or d_rat > 1.5)):
+                        if (d_flux is not None and abs(d_flux) > 10.0) or (
+                            d_rat is not None and (d_rat < 0.5 or d_rat > 1.5)
+                        ):
                             poor_fit_count += 1
                 continue
 
             # Full processing pipeline
-            station_record, is_poor_fit = process_station(file_path, out_csv_path, metadata_dict, gauge_id)
+            station_record, is_poor_fit = process_station(
+                file_path, out_csv_path, metadata_dict, gauge_id
+            )
             append_to_summary_json(summary_path, gauge_id, station_record)
             existing_summary_ids.add(gauge_id)
             if is_poor_fit:
@@ -318,23 +368,26 @@ def main():
             append_to_report(report_file_path, solute, f"Station {gauge_id}: {e}")
         except Exception as e:
             discarded_count += 1
-            append_to_report(report_file_path, solute, f"Station {gauge_id} (Unexpected error): {e}")
+            append_to_report(
+                report_file_path, solute, f"Station {gauge_id} (Unexpected error): {e}"
+            )
 
     summary_report = (
-        f"\n{'-'*60}\n"
+        f"\n{'-' * 60}\n"
         f"RUN SUMMARY FOR: {solute.upper()}\n"
-        f"{'-'*60}\n"
+        f"{'-' * 60}\n"
         f"{'Total stations (CSV files)':<50}: {total_stations}\n"
         f"{'Discarded due to errors':<50}: {discarded_count}\n"
         f"{'Poor fit (|bias| > 10% or ratio outside 0.5-1.5)':<50}: {poor_fit_count}\n"
         f"{'Valid / Reliable stations':<50}: {total_stations - discarded_count - poor_fit_count}\n"
-        f"{'-'*60}\n"
+        f"{'-' * 60}\n"
     )
 
     with report_file_path.open("a", encoding="utf-8") as f:
         f.write(summary_report)
 
     print(summary_report)
+
 
 if __name__ == "__main__":
     main()
