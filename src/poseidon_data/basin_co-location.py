@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -7,47 +8,77 @@ import geopandas as gpd
 from delineator import DelineatorConfig, delineate
 from tqdm import tqdm
 
-DEFAULT_PATH_HYDAT = Path("/Users/manuel/Projects/basin-factory/data/HYDAT/polygons/HYDAT_PourPoints.geojson")
+from poseidon_data.utils.spatial import find_candidates
+
+EPSG_CANADA = "EPSG:3978"  # Canada Atlas Lambert (equal-area)
+EPSG_WGS84 = "EPSG:4326"
+
+DEFAULT_PATH_HYDAT = Path("/Users/manuel/Projects/basin-factory/data/HYDAT/polygons/HYDAT_Stations.geojson")
+
+# Q stations excluded from the co-location (kept in sync with `river_co-location.py`)
+EXCLUDED_Q_STATIONS = {'05LN002'}  # Non-active station
+
+MAX_DISTANCE_M = 5000
+MIN_OVERLAP_PCT = 95.0
 
 CONFIG_DELINEATOR = DelineatorConfig(
     auto_download=True,
     high_res=True,
     rivers=False,
-    outlets=False,
+    outlets=True,  # Needed to report how far the outlet was snapped
     fill=True,
     simplify=False,
     search_dist=10, # km
     output_format="geojson",
 )
 
-def delineate_basin(
-    station_id: str, 
-    station_path: Path, 
-    col_id: str, 
-    config: DelineatorConfig = CONFIG_DELINEATOR
-) -> gpd.GeoDataFrame:
-    """Read stations, extract coordinates for a specific station, and delineate its watershed."""
-    stations = gpd.read_file(station_path).to_crs("EPSG:4326")  # Read and set CRS to WGS84
-    station = stations[stations[col_id] == station_id]
-    
-    if station.empty:
-        raise ValueError(f"Station '{station_id}' not found in {station_path}")
-        
-    lat, lon = station.geometry.y.values[0], station.geometry.x.values[0]
-    watershed, _, _ = delineate(lat, lon, config)
+
+def delineate_basin(lat: float, lon: float, config: DelineatorConfig = CONFIG_DELINEATOR) -> gpd.GeoDataFrame:
+    """Delineate the watershed of an outlet in WGS84 coordinates.
+
+    The requested outlet and the distance (m) to the snapped outlet are stored as columns so that
+    cached basins can be validated and snapping can be reviewed.
+    """
+    watershed, _, outlets = delineate(lat, lon, config)
+    if watershed is None or watershed.empty:
+        raise ValueError("Delineator returned no watershed")
+
+    snap_dist = math.nan
+    if outlets is not None and "snapped" in outlets["type"].values:
+        points = outlets.set_index("type").geometry.to_crs(EPSG_CANADA)
+        snap_dist = points["requested"].distance(points["snapped"])
+
+    return watershed.assign(outlet_lat=lat, outlet_lon=lon, snap_dist_m=snap_dist)
+
+
+def load_or_delineate(station_id: str, lat: float, lon: float, cache_dir: Path) -> gpd.GeoDataFrame:
+    """Load a cached basin if it was delineated from the same outlet, otherwise delineate it."""
+    path = cache_dir / f"{station_id}.geojson"
+
+    if path.exists():
+        cached = gpd.read_file(path)
+        if (
+            {"outlet_lat", "outlet_lon"} <= set(cached.columns)
+            and math.isclose(cached["outlet_lat"].iloc[0], lat, abs_tol=1e-6)
+            and math.isclose(cached["outlet_lon"].iloc[0], lon, abs_tol=1e-6)
+        ):
+            return cached
+
+    watershed = delineate_basin(lat, lon)
+    watershed.to_file(path, driver="GeoJSON")
     return watershed
 
 
 def main():
     parser = argparse.ArgumentParser(description="Co-locate WQ and Q stations based on watershed overlap.")
     parser.add_argument(
-        "gis_dir", 
-        type=Path, 
+        "gis_dir",
+        type=Path,
         help="Path to the GIS directory containing 'station_locations-wq.geojson' (e.g., data/2026-10-07/gis)"
     )
     parser.add_argument(
-        "--q-stations", 
-        type=Path, 
+        "--q-stations",
+        type=Path,
         default=DEFAULT_PATH_HYDAT,
         help="Path to the HYDAT Q stations GeoJSON."
     )
@@ -59,7 +90,7 @@ def main():
     if not gis_dir.is_dir():
         print(f"Error: GIS directory '{gis_dir}' does not exist.")
         sys.exit(1)
-        
+
     if not q_stations_path.exists():
         print(f"Error: Q stations file '{q_stations_path}' does not exist.")
         sys.exit(1)
@@ -68,87 +99,102 @@ def main():
     wq_stations_path = gis_dir / "station_locations-wq.geojson"
     path_colocation_map = gis_dir / "colocated_map-basin.json"
     path_report = gis_dir / "colocated_report-basin.txt"
-    path_basins = gis_dir / "basins"
-    
-    path_basins.mkdir(parents=True, exist_ok=True)
+    cache_dirs = {"WQ": gis_dir / "basins" / "wq", "Q": gis_dir / "basins" / "q"}
+
+    for d in cache_dirs.values():
+        d.mkdir(parents=True, exist_ok=True)
 
     if not wq_stations_path.exists():
         print(f"Error: WQ stations file not found at '{wq_stations_path}'.")
         sys.exit(1)
 
     print("Loading station locations...")
-    wq_stations = gpd.read_file(wq_stations_path).to_crs("EPSG:3978")
-    q_stations = gpd.read_file(q_stations_path).to_crs("EPSG:3978")
+    wq_stations = gpd.read_file(wq_stations_path).to_crs(EPSG_CANADA)
+    q_stations = gpd.read_file(q_stations_path).to_crs(EPSG_CANADA)
+    q_stations = q_stations[~q_stations["StationNum"].isin(EXCLUDED_Q_STATIONS)]
 
-    # Find the closest Q station for each WQ station using spatial join
-    closest_stations = gpd.sjoin_nearest(wq_stations, q_stations, how="left", distance_col="distance")
-    closest_stations = closest_stations[closest_stations['distance'] <= 5000]  # distance in meters
-    colocated_map = dict(zip(closest_stations['gauge_id'], closest_stations['StationNum']))
-        
-    num_colocated = len(colocated_map)
+    # WGS84 outlet coordinates used for the delineation
+    outlets = {}
+    for label, gdf, id_col in [("WQ", wq_stations, "gauge_id"), ("Q", q_stations, "StationNum")]:
+        geom = gdf.geometry.to_crs(EPSG_WGS84)
+        outlets[label] = dict(zip(gdf[id_col], zip(geom.y, geom.x)))
+
+    # All Q stations within the maximum distance of each WQ station, closest first
+    candidates = (
+        find_candidates(wq_stations, q_stations, MAX_DISTANCE_M, distance_col="distance")
+        .sort_values(by=["gauge_id", "distance", "StationNum"], kind="stable")
+    )
+    candidates_by_wq = candidates.groupby("gauge_id", sort=True)["StationNum"].agg(list)
+
     report = "Co-location Report\n"
-    report += f"Total number of colocated stations: {num_colocated}\n"
+    report += f"Number of WQ stations with Q stations within {MAX_DISTANCE_M} m: {len(candidates_by_wq)}\n"
+    report += f"Number of candidate pairs: {len(candidates)}\n"
 
-    # Updated table headers to reflect dual-direction overlap
-    table = f"{'WQ ID':<15} | {'Area WQ (km²)':<15} | {'Q ID':<15} | {'Area Q (km²)':<15} | {'WQ in Q (%)':<15} | {'Q in WQ (%)':<15} | {'Passes':<10}"
+    table = (
+        f"{'WQ ID':<15} | {'Area WQ (km²)':<15} | {'Snap WQ (m)':<12} | {'Q ID':<15} | {'Area Q (km²)':<15} | "
+        f"{'Snap Q (m)':<12} | {'WQ in Q (%)':<15} | {'Q in WQ (%)':<15} | {'Passes':<10}"
+    )
     table += "\n" + "-" * len(table)
 
-    colocated_pairs = [(wq_id, q_id) for wq_id, q_id in colocated_map.items()]
+    # Basins delineated or loaded in this run (None when the delineation failed)
+    basins: dict[tuple[str, str], gpd.GeoDataFrame | None] = {}
+
+    def get_basin(label: str, station_id: str) -> gpd.GeoDataFrame | None:
+        key = (label, station_id)
+        if key not in basins:
+            lat, lon = outlets[label][station_id]
+            try:
+                basins[key] = load_or_delineate(station_id, lat, lon, cache_dirs[label]).to_crs(EPSG_CANADA)
+            except Exception as e:
+                print(f"\nFailed to delineate watershed for {label} station: {station_id}. Error: {e}")
+                basins[key] = None
+        return basins[key]
+
     final_pairs = {}
-    
-    print("\nProcessing colocated pairs and delineating watersheds...")
-    print(f"Total pairs to process: {len(colocated_pairs)}\n")
-    
-    for wq_id, q_id in tqdm(colocated_pairs, ascii=True, desc="Processing pairs"):
-        path_out_wq = path_basins / f"{wq_id}.geojson"
-        path_out_q = path_basins / f"{q_id}.geojson"
-        
-        # 1. Load or delineate WQ
-        if not path_out_wq.exists():
-            try:
-                watershed_wq = delineate_basin(wq_id, wq_stations_path, col_id="gauge_id")
-                watershed_wq.to_file(path_out_wq, driver="GeoJSON")
-            except Exception as e:
-                print(f"\nFailed to delineate watershed for wq_id: {wq_id}. Error: {e}")
+
+    print("\nProcessing candidate pairs and delineating watersheds...")
+    print(f"WQ stations to process: {len(candidates_by_wq)} ({len(candidates)} candidate pairs)\n")
+
+    for wq_id, q_ids in tqdm(candidates_by_wq.items(), total=len(candidates_by_wq), ascii=True, desc="Processing pairs"):
+        wq_proj = get_basin("WQ", wq_id)
+        if wq_proj is None:
+            continue
+
+        # Try the Q stations from closest to farthest and keep the first one that passes
+        for q_id in q_ids:
+            q_proj = get_basin("Q", q_id)
+            if q_proj is None:
                 continue
-        else:
-            watershed_wq = gpd.read_file(path_out_wq)
-            
-        # 2. Load or delineate Q
-        if not path_out_q.exists():
+
             try:
-                watershed_q = delineate_basin(q_id, q_stations_path, col_id="StationNum")
-                watershed_q.to_file(path_out_q, driver="GeoJSON")
+                intersection = gpd.overlay(wq_proj, q_proj, how="intersection")
             except Exception as e:
-                print(f"\nFailed to delineate watershed for q_id: {q_id}. Error: {e}")
+                print(f"\nFailed to intersect basins of {wq_id} and {q_id}. Error: {e}")
                 continue
-        else:
-            watershed_q = gpd.read_file(path_out_q)
-            
-        # 3. Project both to an equal-area CRS (EPSG:3978 for Canada Atlas Lambert)
-        wq_proj = watershed_wq.to_crs(epsg=3978)
-        q_proj = watershed_q.to_crs(epsg=3978)
-        
-        # 4. Calculate Spatial Intersection
-        intersection = gpd.overlay(wq_proj, q_proj, how='intersection')
-        
-        # Calculate geometric areas in square kilometers
-        area_intersection = intersection.geometry.area.sum() / 1e6 if not intersection.empty else 0.0
-        area_wq = wq_proj.geometry.area.sum() / 1e6
-        area_q = q_proj.geometry.area.sum() / 1e6
 
-        # 5. Calculate Overlap in Both Directions
-        overlap_wq_in_q = (area_intersection / area_q * 100) if area_q > 0 else 0
-        overlap_q_in_wq = (area_intersection / area_wq * 100) if area_wq > 0 else 0
+            # Calculate geometric areas in square kilometers
+            area_intersection = intersection.geometry.area.sum() / 1e6 if not intersection.empty else 0.0
+            area_wq = wq_proj.geometry.area.sum() / 1e6
+            area_q = q_proj.geometry.area.sum() / 1e6
 
-        # 6. Apply 95% threshold in BOTH directions
-        passes = (overlap_wq_in_q >= 95.0) and (overlap_q_in_wq >= 95.0)
+            # Calculate overlap in both directions
+            overlap_wq_in_q = (area_intersection / area_wq * 100) if area_wq > 0 else 0
+            overlap_q_in_wq = (area_intersection / area_q * 100) if area_q > 0 else 0
 
-        if passes:
-            final_pairs[wq_id] = q_id
-            
-        # Log to table
-        table += f"\n{wq_id:<15} | {area_wq:<15.2f} | {q_id:<15} | {area_q:<15.2f} | {overlap_wq_in_q:<15.2f} | {overlap_q_in_wq:<15.2f} | {str(passes):<10}"
+            # Apply the threshold in BOTH directions
+            passes = (overlap_wq_in_q >= MIN_OVERLAP_PCT) and (overlap_q_in_wq >= MIN_OVERLAP_PCT)
+
+            # Log to table
+            snap_wq = wq_proj["snap_dist_m"].iloc[0]
+            snap_q = q_proj["snap_dist_m"].iloc[0]
+            table += (
+                f"\n{wq_id:<15} | {area_wq:<15.2f} | {snap_wq:<12.0f} | {q_id:<15} | {area_q:<15.2f} | "
+                f"{snap_q:<12.0f} | {overlap_wq_in_q:<15.2f} | {overlap_q_in_wq:<15.2f} | {str(passes):<10}"
+            )
+
+            if passes:
+                final_pairs[wq_id] = q_id
+                break
 
     num_final_pairs = len(final_pairs)
     report += f"Number of final pairs after area comparison: {num_final_pairs}\n"

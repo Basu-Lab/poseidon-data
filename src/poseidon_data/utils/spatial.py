@@ -2,10 +2,13 @@ from pathlib import Path
 
 import geopandas as gpd
 import networkx as nx
+import numpy as np
+import shapely
 
+# Link ID, downstream link ID and Strahler order columns for each river dataset
 COLS_MERGE = {
     'GEOGLOWSv2': ['LINKNO', 'DSLINKNO', 'strmOrder'],
-    'HydroRIVERS': ['HYRIV_ID', 'NEXT_DOWN', 'ORD_CLAS'],
+    'HydroRIVERS': ['HYRIV_ID', 'NEXT_DOWN', 'ORD_STRA'],
 }
 
 def find_name_from_path(path: Path) -> str:
@@ -72,8 +75,9 @@ def attach_nearest_link(points_gdf: gpd.GeoDataFrame, links_gdf: gpd.GeoDataFram
     if points_crs != links_crs:
         raise ValueError(f"CRS mismatch: points_gdf has CRS {points_crs}, links_gdf has CRS {links_crs}")
 
-    # Create auxiliary column to avoid duplicates
-    points_gdf ['aux_idx'] = range(len(points_gdf))
+    # Create auxiliary column to avoid duplicates (on a copy, to leave the input untouched)
+    points_gdf = points_gdf.copy()
+    points_gdf['aux_idx'] = range(len(points_gdf))
 
     # Match points to the nearest river segment
     matched_gdf = gpd.sjoin_nearest(
@@ -87,26 +91,62 @@ def attach_nearest_link(points_gdf: gpd.GeoDataFrame, links_gdf: gpd.GeoDataFram
     matched_gdf = (
         matched_gdf
         .drop_duplicates(subset=['aux_idx'], keep='first')
-        .drop(columns=['aux_idx'])
+        .drop(columns=['aux_idx', 'index_right'])
     )
 
     return matched_gdf
 
-def colocate_and_filter(wq_gdf: gpd.GeoDataFrame, q_gdf: gpd.GeoDataFrame, max_distance: float) -> gpd.GeoDataFrame:
-    """Colocate water quality measurements with flow measurements and filter by a maximum distance."""
-    colocated_gdf = gpd.sjoin_nearest(
+def find_candidates(
+    wq_gdf: gpd.GeoDataFrame,
+    q_gdf: gpd.GeoDataFrame,
+    max_distance: float,
+    distance_col: str = "dist-between-wq-to-q_m",
+) -> gpd.GeoDataFrame:
+    """Return every (WQ, Q) pair within `max_distance` of each other, with their distance.
+
+    Unlike a nearest join, this keeps all Q stations within the distance and not only the closest
+    one, so callers can choose the best candidate that also passes their own checks.
+    """
+    wq_gdf = wq_gdf.reset_index(drop=True)
+    q_gdf = q_gdf.reset_index(drop=True)
+
+    pairs = gpd.sjoin(
         wq_gdf,
         q_gdf,
-        how="left",
+        how="inner",
+        predicate="dwithin",
+        distance=max_distance,
         lsuffix="wq",
         rsuffix="q",
-        distance_col="dist-between-wq-to-q_m",
     )
 
-    filtered_gdf = colocated_gdf[
-        (colocated_gdf["dist-between-wq-to-q_m"] <= max_distance) &
-        (colocated_gdf['merged_LINKNO_WQ'] == colocated_gdf['merged_LINKNO_Q'])
-    ]
+    # Compute the distance element-wise (the left index is repeated, so avoid index alignment)
+    q_idx = pairs["index_q"].to_numpy()
+    pairs[distance_col] = shapely.distance(
+        np.asarray(pairs.geometry.array),
+        np.asarray(q_gdf.geometry.array)[q_idx],
+    )
+
+    return pairs.drop(columns=["index_q"])
+
+def colocate_and_filter(wq_gdf: gpd.GeoDataFrame, q_gdf: gpd.GeoDataFrame, max_distance: float) -> gpd.GeoDataFrame:
+    """Colocate water quality measurements with flow measurements and filter by a maximum distance.
+
+    Each WQ station is paired with the closest Q station within `max_distance` that lies on the same
+    merged river segment of the same river dataset. Ties are broken by 'StationNum'.
+    """
+    candidates = find_candidates(wq_gdf, q_gdf, max_distance)
+
+    same_river = (
+        (candidates['river_dataset_wq'] == candidates['river_dataset_q']) &
+        (candidates['merged_LINKNO_WQ'] == candidates['merged_LINKNO_Q'])
+    )
+
+    filtered_gdf = (
+        candidates[same_river]
+        .sort_values(by=['dist-between-wq-to-q_m', 'StationNum'], kind='stable')
+        .drop_duplicates(subset='gauge_id', keep='first')
+    )
 
     return filtered_gdf
 

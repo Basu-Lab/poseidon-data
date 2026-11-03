@@ -11,6 +11,7 @@ from poseidon_data.utils.spatial import (
     attach_nearest_link,
     colocate_and_filter,
     compute_merged_linkno,
+    find_name_from_path,
 )
 
 EPSG_CANADA = "EPSG:3978"
@@ -20,36 +21,56 @@ DEFAULT_Q_STATIONS = Path("/Users/manuel/Projects/basin-factory/data/HYDAT/polyg
 DEFAULT_GEOGLOWS_DIR = Path("/Users/manuel/Projects/basin-factory/data/GEOGLOWSv2/streams")
 DEFAULT_HYDRORIVERS = Path("/Users/manuel/Projects/basin-factory/data/HydroRIVERS/HydroRIVERS_v10_ar.shp")
 
+# River datasets in order of preference: a station is only matched to HydroRIVERS if there is no
+# GEOGLOWS link within the maximum distance
+DATASET_PRIORITY = ['GEOGLOWSv2', 'HydroRIVERS']
 
-def get_ds_name(file_path: Path) -> str:
-    """Extract the dataset name from the file path for linkno computation."""
-    valid_ds_names = ['GEOGLOWSv2', 'HydroRIVERS']
-    for p in file_path.parts:
-        if p in valid_ds_names:
-            return p
-    return "Unknown"
+# Q stations excluded from the co-location
+EXCLUDED_Q_STATIONS = {'05LN002'}  # Non-active station
+
+MAX_DISTANCE_M = 5000
 
 
-def match_stations(stations: gpd.GeoDataFrame, rivers_files: list[Path], max_distance: float) -> gpd.GeoDataFrame:
-    """Find the nearest river link for each station across multiple river datasets."""
-    all_matches = []
-    
+def match_stations(
+    stations: dict[str, tuple[gpd.GeoDataFrame, str]],
+    rivers_files: list[Path],
+    max_distance: float,
+) -> dict[str, gpd.GeoDataFrame]:
+    """Find the nearest river link for each station across multiple river datasets.
+
+    `stations` maps a label to a (GeoDataFrame, ID column) tuple. Each river file is read only once
+    and used for all station sets. Each station keeps a single match: the closest link of the most
+    preferred dataset (see `DATASET_PRIORITY`) within `max_distance`.
+    """
+    all_matches = {label: [] for label in stations}
+
     for f in tqdm(rivers_files, desc='Matching stations to rivers', ascii=True):
-        ds_name = get_ds_name(f)
+        ds_name = find_name_from_path(f)
         rivers_gdf = gpd.read_file(f).to_crs(EPSG_CANADA)
         rivers_gdf = compute_merged_linkno(rivers_gdf, ds_name)
-        
-        matched_gdf = attach_nearest_link(stations, rivers_gdf)
-        # Filter by max distance immediately
-        filtered_gdf = matched_gdf[matched_gdf['dist-between-point-to-link_m'] <= max_distance]
-        all_matches.append(filtered_gdf)
-    
-    # Combine all matches and remove duplicates based on gauge_id, keeping the closest match
-    stations_with_rivers = pd.concat(all_matches, ignore_index=True)
-    stations_with_rivers = stations_with_rivers.sort_values(by='dist-between-point-to-link_m')
 
-    # Restore GeoDataFrame properties
-    stations_with_rivers = gpd.GeoDataFrame(stations_with_rivers, geometry='geometry', crs=EPSG_CANADA)
+        for label, (stations_gdf, _) in stations.items():
+            matched_gdf = attach_nearest_link(stations_gdf, rivers_gdf)
+            # Filter by max distance immediately
+            filtered_gdf = matched_gdf[matched_gdf['dist-between-point-to-link_m'] <= max_distance]
+            all_matches[label].append(filtered_gdf.assign(river_dataset=ds_name))
+
+    stations_with_rivers = {}
+    for label, (_, id_col) in stations.items():
+        # Combine all matches and keep one per station: preferred dataset first, then closest link
+        matches = pd.concat(all_matches[label], ignore_index=True)
+        matches['dataset_priority'] = matches['river_dataset'].map(DATASET_PRIORITY.index)
+        matches = (
+            matches
+            .sort_values(by=['dataset_priority', 'dist-between-point-to-link_m'], kind='stable')
+            .drop_duplicates(subset=id_col, keep='first')
+            .drop(columns=['dataset_priority'])
+            .reset_index(drop=True)
+        )
+
+        # Restore GeoDataFrame properties
+        stations_with_rivers[label] = gpd.GeoDataFrame(matches, geometry='geometry', crs=EPSG_CANADA)
+
     return stations_with_rivers
 
 
@@ -107,39 +128,38 @@ def main():
 
     # Load Q Stations
     q_stations = gpd.read_file(args.q_stations).to_crs(EPSG_CANADA)
-    print(f'Num. Q stations: {len(q_stations)}')
+    q_stations = q_stations[~q_stations['StationNum'].isin(EXCLUDED_Q_STATIONS)]
+    print(f'Num. Q stations: {len(q_stations)} (excluded: {", ".join(sorted(EXCLUDED_Q_STATIONS))})')
     q_stations['lon_Q'] = q_stations.geometry.x
     q_stations['lat_Q'] = q_stations.geometry.y
     print()
 
     # Match Stations to Rivers
-    wq_stations_with_rivers = match_stations(wq_stations, rivers_files, max_distance=5000)
-    wq_stations_with_rivers = (
-        wq_stations_with_rivers
-        .rename(columns={
-            'dist-between-point-to-link_m': 'distance-to-river_WQ',
-            'merged_LINKNO': 'merged_LINKNO_WQ',
-        })
-        .drop_duplicates(subset='gauge_id', keep='first')
+    matched = match_stations(
+        {'WQ': (wq_stations, 'gauge_id'), 'Q': (q_stations, 'StationNum')},
+        rivers_files,
+        max_distance=MAX_DISTANCE_M,
     )
-    print(f'Num. WQ stations with rivers: {len(wq_stations_with_rivers)}\n')
+    wq_stations_with_rivers = matched['WQ'].rename(columns={
+        'dist-between-point-to-link_m': 'distance-to-river_WQ',
+        'merged_LINKNO': 'merged_LINKNO_WQ',
+    })
+    q_stations_with_rivers = matched['Q'].rename(columns={
+        'dist-between-point-to-link_m': 'distance-to-river_Q',
+        'merged_LINKNO': 'merged_LINKNO_Q',
+    })
 
-    q_stations_with_rivers = match_stations(q_stations, rivers_files, max_distance=5000)
-    q_stations_with_rivers = (
-        q_stations_with_rivers
-        .rename(columns={
-            'dist-between-point-to-link_m': 'distance-to-river_Q',
-            'merged_LINKNO': 'merged_LINKNO_Q',
-        })
-        .drop_duplicates(subset='StationNum', keep='first')
-    )
-    print(f'Num. Q stations with rivers: {len(q_stations_with_rivers)}\n')
+    for label, gdf in [('WQ', wq_stations_with_rivers), ('Q', q_stations_with_rivers)]:
+        per_dataset = ', '.join(f'{k}: {v}' for k, v in gdf['river_dataset'].value_counts().items())
+        print(f'Num. {label} stations with rivers: {len(gdf)} ({per_dataset})')
+    print()
 
     # Co-locate and Filter
     cols_to_keep = [
-        'gauge_id', 'name', 'geometry', 'LINKNO_wq', 'merged_LINKNO_WQ', 'distance-to-river_WQ', 
-        'lon_WQ', 'lat_WQ', 'species', 'num_solutes', 'StationNum', 'NameNom', 'LINKNO_q', 
-        'merged_LINKNO_Q', 'distance-to-river_Q', 'lon_Q', 'lat_Q', 'dist-between-wq-to-q_m'
+        'gauge_id', 'name', 'geometry', 'river_dataset_wq', 'LINKNO_wq', 'merged_LINKNO_WQ',
+        'distance-to-river_WQ', 'lon_WQ', 'lat_WQ', 'species', 'num_solutes', 'StationNum', 'NameNom',
+        'river_dataset_q', 'LINKNO_q', 'merged_LINKNO_Q', 'distance-to-river_Q', 'lon_Q', 'lat_Q',
+        'dist-between-wq-to-q_m'
     ]
 
     thresholds = [100, 500, 1000, 2000, 5000, 10000]
@@ -149,41 +169,34 @@ def main():
         print(f'  Num. colocated stations within {t:<5} m: {len(colocated_test)}')
 
     # Final Execution at 5000m
-    final_threshold = 5000
+    final_threshold = MAX_DISTANCE_M
     colocated_stations = colocate_and_filter(wq_stations_with_rivers, q_stations_with_rivers, max_distance=final_threshold)
     colocated_stations = colocated_stations[cols_to_keep]
 
-    # Drop specific non-active station
-    nonactive = '05LN002'
-    colocated_stations = colocated_stations[~(colocated_stations['StationNum'] == nonactive)]
-    
     print(f'\nFinal num. colocated stations (<= {final_threshold}m, filtered): {len(colocated_stations)}')
 
-    # Build Output GeoJSON Dictionary
-    wq_ids = colocated_stations['gauge_id'].unique()
-    q_ids = colocated_stations['StationNum'].unique()
+    # Build Output GeoJSON Dictionary (one row per WQ station after `colocate_and_filter`; a Q station
+    # can be paired with several WQ stations). Species are kept as comma-separated strings.
     export_stations = {}
 
-    for s in wq_ids:
-        station_df = colocated_stations[colocated_stations['gauge_id'] == s]
-        export_stations[s] = {
-            'gauge_id': str(s),
-            'name': str(station_df.iloc[0]['name']),
+    for _, row in colocated_stations.iterrows():
+        export_stations[row['gauge_id']] = {
+            'gauge_id': str(row['gauge_id']),
+            'name': str(row['name']),
             'type': 'WQ',
-            'species': [str(solute) for solute in station_df['species'].explode().dropna().unique().tolist()],
-            'lon': station_df.iloc[0]['lon_WQ'],
-            'lat': station_df.iloc[0]['lat_WQ'],
+            'species': str(row['species']),
+            'lon': row['lon_WQ'],
+            'lat': row['lat_WQ'],
         }
 
-    for s in q_ids:
-        station_df = colocated_stations[colocated_stations['StationNum'] == s]
-        export_stations[s] = {
-            'gauge_id': str(s),
-            'name': str(station_df.iloc[0]['NameNom']),
+    for _, row in colocated_stations.drop_duplicates(subset='StationNum').iterrows():
+        export_stations[row['StationNum']] = {
+            'gauge_id': str(row['StationNum']),
+            'name': str(row['NameNom']),
             'type': 'Q',
-            'species': [],
-            'lon': station_df.iloc[0]['lon_Q'],
-            'lat': station_df.iloc[0]['lat_Q'],
+            'species': '',
+            'lon': row['lon_Q'],
+            'lat': row['lat_Q'],
         }
 
     # Format and Export GeoJSON
@@ -196,8 +209,7 @@ def main():
     print(f"Exported combined stations to: {path_output_geojson}")
 
     # Build and Export JSON Map
-    colocated_map = {row['gauge_id']: row['StationNum'] for _, row in colocated_stations.iterrows()}
-    colocated_map = dict(sorted(colocated_map.items(), key=lambda item: item[0]))
+    colocated_map = dict(sorted(zip(colocated_stations['gauge_id'], colocated_stations['StationNum'])))
 
     path_output_json = gis_dir / "colocated_map-stream.json"
     with path_output_json.open('w', encoding="utf-8") as f:
