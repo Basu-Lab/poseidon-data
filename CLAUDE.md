@@ -84,6 +84,17 @@ GeoJSON for any map. Most scripts derive their output location from the input pa
   lists break GeoDataFrame I/O. Same for `source_files` and the Q station `colocated_id`.
   `build_geojson_from_map.flatten_species` still parses legacy list/array representations.
 
+## To do
+
+Found while reviewing `src/` (2026-11-03). Deferred: current focus is the co-location workflow.
+
+- [ ] `download.py`: `datetime.now(timezone.UTC)` raises `AttributeError` (two places); should be `timezone.utc`.
+  `1-download` currently fails at startup.
+- [ ] `filter.py`: docstring says `<variable-stem>_observations.csv`, but the code expects `observations_<stem>.csv`.
+- [ ] `merge_pulls.py`: usage shows a `merge-pulls` command that is not registered in `pyproject.toml`.
+- [ ] Variable/species dicts are duplicated in `download.py`, `filter.py`, `merge.py` and `merge_pulls.py`;
+  consider a single shared module.
+
 ## Code style
 
 - Standalone argparse CLI scripts with a `main()`; module docstring with purpose, usage and (for pipeline steps)
