@@ -9,17 +9,20 @@ import pandas as pd
 
 PATH_HYDAT = Path("/Users/manuel/Projects/basin-factory/data/HYDAT/polygons/HYDAT_Stations.geojson")
 
+EPSG_WGS84 = "EPSG:4326"
+
+
 def flatten_species(raw_val) -> list[str]:
     """Recursively extracts clean species tokens from any list, array, or string representation."""
-    if raw_val is None or pd.isna(raw_val) is True:
-        return []
-
     # Handle iterable structures (lists, tuples, sets, numpy arrays, pandas Series)
     if isinstance(raw_val, (list, tuple, set, np.ndarray, pd.Series)):
         flat = []
         for item in raw_val:
             flat.extend(flatten_species(item))
         return list(dict.fromkeys(flat))  # Preserve unique items in order
+
+    if raw_val is None or pd.isna(raw_val):
+        return []
 
     # Convert whatever remains to string
     val_str = str(raw_val).strip()
@@ -28,65 +31,82 @@ def flatten_species(raw_val) -> list[str]:
 
     # Extract clean tokens matching hyphenated variable names (e.g., 'total-phosphorus')
     matches = re.findall(r"[a-zA-Z0-9\-]+", val_str)
-    
+
     # Exclude stray punctuation or container artifacts if any matched
-    return [m for m in matches if m not in {"array", "list", "dtype", "object"}]
+    return list(dict.fromkeys(m for m in matches if m not in {"array", "list", "dtype", "object"}))
+
 
 def main() -> None:
     # Parse input paths
-    parser = argparse.ArgumentParser()
-    parser.add_argument("path_to_map", type=str, help="Path to the map file (JSON)")
-    parser.add_argument("-wq", type=str, help="Path to the WQ stations file (GeoJSON)")
-    parser.add_argument("-q", type=str, help="Path to the Q stations file (GeoJSON)", default=PATH_HYDAT)
+    parser = argparse.ArgumentParser(description="Build a GeoJSON of co-located WQ and Q stations from a co-location map.")
+    parser.add_argument("path_to_map", type=Path, help="Path to the map file (JSON) of WQ station ID -> Q station ID")
+    parser.add_argument(
+        "-wq",
+        type=Path,
+        help="Path to the WQ stations file (GeoJSON). Defaults to 'station_locations-wq.geojson' next to the map file",
+    )
+    parser.add_argument("-q", type=Path, help="Path to the Q stations file (GeoJSON)", default=PATH_HYDAT)
+    parser.add_argument(
+        "-o", "--output",
+        type=Path,
+        help="Path to the output GeoJSON. Defaults to 'colocated_stations_wq-q.geojson' next to the map file",
+    )
     args = parser.parse_args()
 
-    path_to_map = Path(args.path_to_map)
+    path_to_map: Path = args.path_to_map
+    path_wq: Path = args.wq or path_to_map.parent / "station_locations-wq.geojson"
+    path_output: Path = args.output or path_to_map.parent / "colocated_stations_wq-q.geojson"
 
-    # Load the data
-    with Path(path_to_map).open("r") as f:
-        map_data = json.load(f)
-    stations_wq = gpd.read_file(args.wq)
-    stations_q = gpd.read_file(args.q)
+    # Load the data (in WGS84, the input files may be stored in a projected CRS)
+    with path_to_map.open("r") as f:
+        map_data: dict[str, str] = json.load(f)
+    stations_wq = gpd.read_file(path_wq).to_crs(EPSG_WGS84).set_index("gauge_id")
+    stations_q = gpd.read_file(args.q).to_crs(EPSG_WGS84).set_index("StationNum")
+
+    # A Q station can be co-located with several WQ stations
+    wq_ids_by_q: dict[str, list[str]] = {}
+    for wq_id, q_id in map_data.items():
+        wq_ids_by_q.setdefault(q_id, []).append(wq_id)
 
     stations_for_geojson = []
 
-    for wq_id in map_data.keys():
-        wq_station = stations_wq[stations_wq["gauge_id"] == wq_id]
-        if wq_station.empty:
+    for wq_id, q_id in map_data.items():
+        if wq_id not in stations_wq.index:
             print(f"Warning: WQ station with gauge_id {wq_id} not found in WQ stations file.")
             continue
+        wq_station = stations_wq.loc[wq_id]
 
-        raw_species = wq_station.iloc[0]["species"]
-        species_clean = flatten_species(raw_species)
-        
-        station_info = {
+        species_clean = flatten_species(wq_station["species"])
+
+        stations_for_geojson.append({
             "gauge_id": wq_id, # str
-            "name": wq_station.iloc[0]["name"], # str
-            "type": 'WQ', # str
+            "name": wq_station["name"], # str
+            "type": "WQ", # str
             "status": "active", # str
-            "num_solutes": wq_station.iloc[0]["num_solutes"], # int
-            "species": species_clean, # list
-            "latitude": wq_station.iloc[0].geometry.y, # float
-            "longitude": wq_station.iloc[0].geometry.x, # float
-        }
-        stations_for_geojson.append(station_info)
+            "num_solutes": len(species_clean), # int
+            "species": ",".join(species_clean), # str (comma-separated)
+            "colocated_id": q_id, # str
+            "latitude": wq_station.geometry.y, # float
+            "longitude": wq_station.geometry.x, # float
+        })
 
-    for q_id in map_data.values():
-        q_station = stations_q[stations_q["StationNum"] == q_id]
-        if q_station.empty:
+    for q_id, wq_ids in wq_ids_by_q.items():
+        if q_id not in stations_q.index:
             print(f"Warning: Q station with gauge_id {q_id} not found in Q stations file.")
             continue
-        station_info = {
+        q_station = stations_q.loc[q_id]
+
+        stations_for_geojson.append({
             "gauge_id": q_id, # str
-            "name": q_station.iloc[0]["NameNom"], # str
-            "type": 'Q', # str
-            "status": "active", # str
-            "species": [], # list
+            "name": q_station["NameNom"], # str
+            "type": "Q", # str
+            "status": q_station.get("Status", "active"), # str
             "num_solutes": 0, # int
-            "latitude": q_station.iloc[0].geometry.y, # float
-            "longitude": q_station.iloc[0].geometry.x, # float
-        }
-        stations_for_geojson.append(station_info)
+            "species": "", # str (comma-separated)
+            "colocated_id": ",".join(sorted(wq_ids)), # str (comma-separated)
+            "latitude": q_station.geometry.y, # float
+            "longitude": q_station.geometry.x, # float
+        })
 
     # Create a GeoDataFrame
     gdf = gpd.GeoDataFrame(
@@ -95,11 +115,13 @@ def main() -> None:
             [station["longitude"] for station in stations_for_geojson],
             [station["latitude"] for station in stations_for_geojson]
         ),
-        crs="EPSG:4326"
+        crs=EPSG_WGS84
     )
-    path_output = path_to_map.parent / "colocated_stations_wq-q.geojson"
     gdf.to_file(path_output, driver="GeoJSON")
-    print(f"GeoJSON file created at: {path_output}")
+
+    num_wq = (gdf["type"] == "WQ").sum()
+    num_q = (gdf["type"] == "Q").sum()
+    print(f"GeoJSON file created at: {path_output} ({num_wq} WQ and {num_q} Q stations)")
 
 
 if __name__ == "__main__":
