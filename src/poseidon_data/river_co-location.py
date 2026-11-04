@@ -15,7 +15,6 @@ from poseidon_data.utils.spatial import (
 )
 
 EPSG_CANADA = "EPSG:3978"
-EPSG_WGS84 = "EPSG:4326"
 
 DEFAULT_Q_STATIONS = Path(
     "/Users/manuel/Projects/basin-factory/data/HYDAT/polygons/HYDAT_Stations.geojson"
@@ -141,14 +140,10 @@ def main():
     # Load WQ Stations
     wq_stations = gpd.read_file(path_wq_stations).to_crs(EPSG_CANADA)
     print(f"Num. WQ stations: {len(wq_stations)}")
-    wq_stations["lon_WQ"] = wq_stations.geometry.x
-    wq_stations["lat_WQ"] = wq_stations.geometry.y
 
     # Load Q Stations
     q_stations = gpd.read_file(args.q_stations).to_crs(EPSG_CANADA)
     print(f"Num. Q stations: {len(q_stations)}")
-    q_stations["lon_Q"] = q_stations.geometry.x
-    q_stations["lat_Q"] = q_stations.geometry.y
     print()
 
     # Match Stations to Rivers
@@ -178,29 +173,6 @@ def main():
     print()
 
     # Co-locate and Filter
-    cols_to_keep = [
-        "gauge_id",
-        "name",
-        "geometry",
-        "river_dataset_wq",
-        "LINKNO_wq",
-        "merged_LINKNO_WQ",
-        "distance-to-river_WQ",
-        "lon_WQ",
-        "lat_WQ",
-        "species",
-        "num_solutes",
-        "StationNum",
-        "NameNom",
-        "river_dataset_q",
-        "LINKNO_q",
-        "merged_LINKNO_Q",
-        "distance-to-river_Q",
-        "lon_Q",
-        "lat_Q",
-        "dist-between-wq-to-q_m",
-    ]
-
     thresholds = [100, 500, 1000, 2000, 5000, 10000]
     print("Testing distance thresholds:")
     for t in thresholds:
@@ -214,52 +186,10 @@ def main():
     colocated_stations = colocate_and_filter(
         wq_stations_with_rivers, q_stations_with_rivers, max_distance=final_threshold
     )
-    colocated_stations = colocated_stations[cols_to_keep]
 
     print(
         f"\nFinal num. colocated stations (<= {final_threshold}m, filtered): {len(colocated_stations)}"
     )
-
-    # Build Output GeoJSON Dictionary (one row per WQ station after `colocate_and_filter`; a Q station
-    # can be paired with several WQ stations). Species are kept as comma-separated strings.
-    export_stations = {}
-
-    for _, row in colocated_stations.iterrows():
-        export_stations[row["gauge_id"]] = {
-            "gauge_id": str(row["gauge_id"]),
-            "name": str(row["name"]),
-            "type": "WQ",
-            "species": str(row["species"]),
-            "lon": row["lon_WQ"],
-            "lat": row["lat_WQ"],
-        }
-
-    for _, row in colocated_stations.drop_duplicates(subset="StationNum").iterrows():
-        export_stations[row["StationNum"]] = {
-            "gauge_id": str(row["StationNum"]),
-            "name": str(row["NameNom"]),
-            "type": "Q",
-            "species": "",
-            "lon": row["lon_Q"],
-            "lat": row["lat_Q"],
-        }
-
-    # Format and Export GeoJSON
-    export_df = (
-        pd.DataFrame.from_dict(export_stations, orient="index")
-        .sort_values("gauge_id")
-        .reset_index(drop=True)
-    )
-    geom = gpd.points_from_xy(export_df["lon"], export_df["lat"])
-    export_gdf = gpd.GeoDataFrame(export_df, geometry=geom, crs=EPSG_CANADA).to_crs(
-        EPSG_WGS84
-    )
-
-    path_output_geojson = gis_dir / "colocated_stations.geojson"
-    export_gdf.drop(["lon", "lat"], axis=1).to_file(
-        path_output_geojson, driver="GeoJSON"
-    )
-    print(f"Exported combined stations to: {path_output_geojson}")
 
     # Build and Export JSON Map
     colocated_map = dict(
