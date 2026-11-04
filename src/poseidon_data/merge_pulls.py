@@ -6,8 +6,11 @@ by retaining the most recently downloaded version.
 
 Usage
 -----
-    merge-pulls <path_to_data_dir>
-    uv run merge-pulls data/ --run-date 2026-10-07
+    uv run python -m poseidon_data.merge_pulls <path_to_data_dir> [--run-date YYYY-MM-DD]
+
+Example
+-------
+    uv run python -m poseidon_data.merge_pulls data/ --run-date 2026-10-07
 """
 
 import argparse
@@ -16,18 +19,10 @@ from pathlib import Path
 
 import pandas as pd
 
-# Map standard new solute names to the legacy variable strings
-SOLUTE_MAPPING = {
-    # 'inorganic-nitrogen-ammonia-nitrate-and-nitrite': 'Inorganic_nitrogen_(ammonia,_nitrate_and_nitrite)',
-    'inorganic-nitrogen-nitrate-and-nitrite': 'Inorganic_nitrogen_(nitrate_and_nitrite)',
-    'nitrate': 'Nitrate',
-    'nitrite': 'Nitrite',
-    # 'organic-nitrogen': 'Organic_Nitrogen',
-    'orthophosphate': 'Orthophosphate',
-    # 'soluble-reactive-phosphorus-srp': 'Soluble_Reactive_Phosphorus_(SRP)',
-    'total-nitrogen-mixed-forms': 'Total_Nitrogen,_mixed_forms',
-    'total-phosphorus-mixed-forms': 'Total_Phosphorus,_mixed_forms'
-}
+from poseidon_data.utils.variables import DOWNLOAD_VARIABLES, VARIABLES, legacy_name
+
+# {file stem: name used in the file names of older pulls}
+SOLUTE_MAPPING = {VARIABLES[v]: legacy_name(v) for v in DOWNLOAD_VARIABLES}
 
 def consolidate_historical_pulls(data_dir: Path, run_date: str):
     """

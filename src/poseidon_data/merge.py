@@ -50,28 +50,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from poseidon_data.utils.logger import ReportLogger
-
-# {species: [constituent]}
-SPECIES: dict[str, list[str]] = {
-    "nitrate":                      ["Nitrate", "Nitrite", "Inorganic nitrogen (nitrate and nitrite)"], # Only case of merger
-    # "organic-nitrogen":             ["Organic Nitrogen"],
-    "total-nitrogen":               ["Total Nitrogen, mixed forms"],
-    "total-phosphorus":             ["Total Phosphorus, mixed forms"],
-    "orthophosphate":               ["Orthophosphate"],
-    # "soluble-reactive-phosphorus":  ["Soluble Reactive Phosphorus (SRP)"],
-}
-
-VARIABLE_TO_STEM: dict[str, str] = {
-    "Inorganic nitrogen (ammonia, nitrate and nitrite)": "inorganic-nitrogen-ammonia-nitrate-and-nitrite",
-    "Inorganic nitrogen (nitrate and nitrite)":          "inorganic-nitrogen-nitrate-and-nitrite",
-    "Nitrate":                                           "nitrate",
-    "Nitrite":                                           "nitrite",
-    "Organic Nitrogen":                                  "organic-nitrogen",
-    "Orthophosphate":                                    "orthophosphate",
-    "Soluble Reactive Phosphorus (SRP)":                 "soluble-reactive-phosphorus-srp",
-    "Total Nitrogen, mixed forms":                       "total-nitrogen-mixed-forms",
-    "Total Phosphorus, mixed forms":                     "total-phosphorus-mixed-forms",
-}
+from poseidon_data.utils.variables import SPECIES, VARIABLES
 
 # ---------------------------------------------------------------------------
 # Station-level threshold constants
@@ -105,7 +84,7 @@ def check_files(species: str, filtered_dir: Path, logger: ReportLogger) -> list[
     found, missing = [], []
 
     for const in constituents:
-        stem = VARIABLE_TO_STEM[const]
+        stem = VARIABLES[const]
         path = filtered_dir / f"observations_{stem}.csv"
         if path.exists():
             found.append(const)
@@ -130,7 +109,7 @@ def check_files(species: str, filtered_dir: Path, logger: ReportLogger) -> list[
 
 def load_filtered_csv(filtered_dir: Path, variable: str, logger: ReportLogger) -> pd.DataFrame:
     """Load the filtered CSV for a given variable."""
-    stem = VARIABLE_TO_STEM[variable]
+    stem = VARIABLES[variable]
     path = filtered_dir / f"observations_{stem}.csv"
     df = pd.read_csv(path, low_memory=False, dtype={"LocationId": str})
     logger.info(f"Loaded {len(df):,} observations for '{variable}' from {path.name}")
@@ -139,7 +118,7 @@ def load_filtered_csv(filtered_dir: Path, variable: str, logger: ReportLogger) -
 
 def load_locations(filtered_dir: Path, variable: str, logger: ReportLogger) -> pd.DataFrame | None:
     """Load the locations CSV for a given variable, checking preprocessed/ first, then raw/."""
-    stem = VARIABLE_TO_STEM[variable]
+    stem = VARIABLES[variable]
 
     # Priority 1: preprocessed directory
     path_locations = filtered_dir.parent / "preprocessed" / f"locations_{stem}.csv"
@@ -296,7 +275,7 @@ def merge_species(
             stats["1 - Daily median collapse"]["num_stations"] += 1
 
         # Combine solutes across all dates (sorted for sequential iteration)
-        all_dates = sorted(set(date for variable in available_variables for date in data_obs[variable]))
+        all_dates = sorted({date for variable in available_variables for date in data_obs[variable]})
         data_obs_combined: dict[str, dict] = {}
 
         for date in all_dates:

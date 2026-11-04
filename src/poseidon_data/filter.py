@@ -23,21 +23,7 @@ import pandas as pd
 
 from poseidon_data.utils.filters import BaseDataFilter, NitrogenFilter, PhosphorusFilter
 from poseidon_data.utils.logger import ReportLogger
-
-VARIABLES = {
-    "Inorganic nitrogen (ammonia, nitrate and nitrite)": 'inorganic-nitrogen-ammonia-nitrate-and-nitrite',
-    "Inorganic nitrogen (nitrate and nitrite)": 'inorganic-nitrogen-nitrate-and-nitrite',
-    "Nitrate": 'nitrate',
-    "Nitrite": 'nitrite',
-    "Organic Nitrogen": 'organic-nitrogen',
-    "Organic phosphorus": 'organic-phosphorus',
-    "Orthophosphate": 'orthophosphate',
-    "Soluble Reactive Phosphorus (SRP)": 'soluble-reactive-phosphorus-srp',
-    "Total Nitrogen, mixed forms": 'total-nitrogen-mixed-forms',
-    "Total Phosphorus, mixed forms": 'total-phosphorus-mixed-forms',
-}
-
-_STEM_TO_VAR = {v: k for k, v in VARIABLES.items()}
+from poseidon_data.utils.variables import STEM_TO_VARIABLE, VARIABLES
 
 PHOSPHORUS_VARIABLES = PhosphorusFilter.VARIABLES
 NITROGEN_VARIABLES   = NitrogenFilter.VARIABLES
@@ -53,13 +39,13 @@ def get_filter(name: str, logger: ReportLogger, verbose: bool = False) -> BaseDa
     
 def infer_variable_from_path(path_to_csv: Path) -> str:
     """Infer the variable from the name of the .csv file. Observations conform to the naming convention of
-    `<variable-stem>_observations.csv`."""
+    `observations_<variable-stem>.csv`."""
     stem = path_to_csv.stem
-    stem = stem.split("_")[1]  # Get the part after the first underscore
-    if stem in _STEM_TO_VAR:
-        return _STEM_TO_VAR[stem]
+    stem = stem.split("_", 1)[-1]  # Drop the 'observations_' prefix
+    if stem in STEM_TO_VARIABLE:
+        return STEM_TO_VARIABLE[stem]
     else:
-        raise ValueError(f"Could not infer variable from filename '{path_to_csv.name}'. Expected one of: {list(_STEM_TO_VAR.keys())}")
+        raise ValueError(f"Could not infer variable from filename '{path_to_csv.name}'. Expected one of: {list(STEM_TO_VARIABLE.keys())}")
     
 def main():
     parser = argparse.ArgumentParser(description="Filter raw observations from DataStream.")

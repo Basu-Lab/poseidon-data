@@ -17,7 +17,7 @@ import gc
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -28,24 +28,9 @@ from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
 from poseidon_data.utils.logger import ReportLogger
+from poseidon_data.utils.variables import DOWNLOAD_VARIABLES, VARIABLES
 
 load_dotenv()
-
-# List of variables to pull from DataStream
-# {Variable name in DataStream: variable name for file naming}
-VARIABLES = {
-    # "Inorganic nitrogen (ammonia, nitrate and nitrite)": 'inorganic-nitrogen-ammonia-nitrate-and-nitrite',
-    "Inorganic nitrogen (nitrate and nitrite)": 'inorganic-nitrogen-nitrate-and-nitrite',
-    "Nitrate": 'nitrate',
-    "Nitrite": 'nitrite',
-    # "Organic Nitrogen": 'organic-nitrogen',
-    # "Organic phosphorus": 'organic-phosphorus',
-    "Orthophosphate": 'orthophosphate',
-    # "Soluble Reactive Phosphorus (SRP)": 'soluble-reactive-phosphorus-srp',
-    "Total Nitrogen, mixed forms": 'total-nitrogen-mixed-forms',
-    "Total Phosphorus, mixed forms": 'total-phosphorus-mixed-forms',
-}
-
 
 def get_last_download_date(data_root="data"):
     data_path = Path(data_root)
@@ -80,7 +65,7 @@ def main():
     args = parser.parse_args()
 
     # 2. Check for existing historical check-points BEFORE generating today's paths
-    current_run_date = datetime.now(timezone.UTC).strftime('%Y-%m-%d')
+    current_run_date = datetime.now(UTC).strftime('%Y-%m-%d')
     since_date = None
 
     if args.full_pull:
@@ -117,10 +102,11 @@ def main():
 
     # Define a default timeline range for the year-by-year chunking fallback
     start_year = 1980
-    end_year = datetime.now(timezone.UTC).year
+    end_year = datetime.now(UTC).year
 
     # 5. Core loop variables of interest
-    for variable, file_suffix in VARIABLES.items():
+    for variable in DOWNLOAD_VARIABLES:
+        file_suffix = VARIABLES[variable]
         logger.info("-" * 50)
         logger.info(f"Working on variable: {variable}")
         

@@ -279,7 +279,7 @@ def main():
         print(f"Error: Directory '{ts_dir}' does not exist.")
         sys.exit(1)
 
-    files_ts = sorted(ts_dir.glob("*.csv"))[:10]
+    files_ts = sorted(ts_dir.glob("*.csv"))
     if not files_ts:
         print(f"No CSV files found in '{ts_dir}'. Exiting.")
         sys.exit(0)

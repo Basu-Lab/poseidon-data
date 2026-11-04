@@ -7,9 +7,9 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-PATH_HYDAT = Path(
-    "/Users/manuel/Projects/basin-factory/data/HYDAT/polygons/HYDAT_Stations.geojson"
-)
+from poseidon_data.utils.paths import PATH_HYDAT_STATIONS
+
+PATH_HYDAT = PATH_HYDAT_STATIONS
 
 EPSG_WGS84 = "EPSG:4326"
 

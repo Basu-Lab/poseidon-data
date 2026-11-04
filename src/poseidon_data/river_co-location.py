@@ -7,6 +7,11 @@ import geopandas as gpd
 import pandas as pd
 from tqdm import tqdm
 
+from poseidon_data.utils.paths import (
+    DIR_GEOGLOWS_STREAMS,
+    PATH_HYDAT_STATIONS,
+    PATH_HYDRORIVERS,
+)
 from poseidon_data.utils.spatial import (
     attach_nearest_link,
     colocate_and_filter,
@@ -16,15 +21,9 @@ from poseidon_data.utils.spatial import (
 
 EPSG_CANADA = "EPSG:3978"
 
-DEFAULT_Q_STATIONS = Path(
-    "/Users/manuel/Projects/basin-factory/data/HYDAT/polygons/HYDAT_Stations.geojson"
-)
-DEFAULT_GEOGLOWS_DIR = Path(
-    "/Users/manuel/Projects/basin-factory/data/GEOGLOWSv2/streams"
-)
-DEFAULT_HYDRORIVERS = Path(
-    "/Users/manuel/Projects/basin-factory/data/HydroRIVERS/HydroRIVERS_v10_ar.shp"
-)
+DEFAULT_Q_STATIONS = PATH_HYDAT_STATIONS
+DEFAULT_GEOGLOWS_DIR = DIR_GEOGLOWS_STREAMS
+DEFAULT_HYDRORIVERS = PATH_HYDRORIVERS
 
 # River datasets in order of preference: a station is only matched to HydroRIVERS if there is no
 # GEOGLOWS link within the maximum distance

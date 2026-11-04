@@ -8,14 +8,13 @@ import geopandas as gpd
 from delineator import DelineatorConfig, delineate
 from tqdm import tqdm
 
+from poseidon_data.utils.paths import PATH_HYDAT_STATIONS
 from poseidon_data.utils.spatial import find_candidates
 
 EPSG_CANADA = "EPSG:3978"  # Canada Atlas Lambert (equal-area)
 EPSG_WGS84 = "EPSG:4326"
 
-DEFAULT_PATH_HYDAT = Path(
-    "/Users/manuel/Projects/basin-factory/data/HYDAT/polygons/HYDAT_Stations.geojson"
-)
+DEFAULT_PATH_HYDAT = PATH_HYDAT_STATIONS
 
 MAX_DISTANCE_M = 5000
 MIN_OVERLAP_PCT = 95.0
