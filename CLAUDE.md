@@ -1,6 +1,6 @@
 # poseidon-data
 
-*Last modified: 2026-11-03*
+*Last modified: 2026-11-04*
 
 Pipeline that downloads Canadian water-quality (WQ) observations of nitrogen and phosphorus species from the
 DataStream API, cleans and merges them into daily concentration series, co-locates WQ stations with HYDAT
@@ -34,10 +34,10 @@ Steps run in order, as separate CLI scripts. Only steps 1–3 are registered ent
 | 1c | `preprocessing/tp.py <raw_dir>` | raw/raw_compiled dir | `preprocessed/`: filtered-fraction TP observations moved to Orthophosphate (inputs never modified) |
 | 2 | `filter.py <observations_<stem>.csv>` | one observations CSV | `<parent>/../filtered/observations_<stem>.csv` + `stats_<stem>.json` |
 | 3 | `merge.py <filtered_dir>` | filtered CSVs + locations from `preprocessed/` → `raw/` → `raw_compiled/` | `merged/daily-concentration_<species>.json` + `stats_<species>.json` |
-| 4 | `build_geojson_from_merged.py <merged_dir>` | merged JSONs | `gis/station_locations-wq.geojson` (WGS84) |
-| 5a | `basin_co-location.py <gis_dir>` | WQ stations + HYDAT | `gis/colocated_map-basin.json`, `colocated_report-basin.txt`, `basins/{wq,q}/<id>.geojson` |
-| 5b | `river_co-location.py <gis_dir>` | WQ stations + HYDAT + GEOGLOWS/HydroRIVERS | `gis/colocated_map-stream.json`, `gis/colocated_stations.geojson` |
-| 6 | `build_geojson_from_map.py <map.json>` | a co-location map (basin, stream or harmonized) | `colocated_stations_wq-q.geojson` next to the map |
+| 4 | `build_geojson_from_merged.py <merged_dir>` | merged JSONs | `gis/station-locations_wq.geojson` (WGS84) |
+| 5a | `basin_co-location.py <gis_dir>` | WQ stations + HYDAT | `gis/colocation-map_basin.json`, `colocation-report_basin.txt`, `basins/{wq,q}/<id>.geojson` |
+| 5b | `river_co-location.py <gis_dir>` | WQ stations + HYDAT + GEOGLOWS/HydroRIVERS | `gis/colocation-map_river.json`, `gis/colocated_stations.geojson` |
+| 6 | `build_geojson_from_map.py <map.json>` | a co-location map (basin, stream or harmonized) | `colocated-stations_wq-q.geojson` next to the map |
 | 7 | `create_timeseries.py <daily-concentration_X.json> -m <map> -q <q.nc>` | merged JSON + map + xarray Q (`q_cms`, `gauge_id`) | `timeseries/<solute>/<wq_id>.csv` (`Date,Q,Conc,Uncen`) |
 | 8 | `run_wrtds.py <timeseries/<solute>>` | station CSVs | `results/<solute>/<id>.csv`, `results/summary_<solute>.json`, `results/report.txt` |
 
@@ -71,8 +71,8 @@ GeoJSON for any map. Most scripts derive their output location from the input pa
   **EPSG:4326**. Always `.to_crs()` on read: files edited in QGIS may be saved in other CRSs (e.g. EPSG:3857).
 - IDs: WQ stations use `gauge_id` (DataStream LocationId, numeric string); Q stations use HYDAT `StationNum`
   (e.g. `01CC009`). Co-location maps are JSON `{wq_id: q_id}`; a Q gauge can serve several WQ stations.
-- Both co-location methods use `HYDAT_Stations.geojson`, a **5 km** WQ–Q search radius, and exclude
-  `05LN002` (`EXCLUDED_Q_STATIONS`, defined in both scripts). For every WQ station all Q stations within 5 km are
+- Both co-location methods use `HYDAT_Stations.geojson` (no Q stations excluded) and a **5 km** WQ–Q search
+  radius. For every WQ station all Q stations within 5 km are
   candidates (`utils.spatial.find_candidates`); the closest one that passes the method's test wins.
   - **River**: stations snap to the nearest river link within 5 km, preferring GEOGLOWS over HydroRIVERS
     (`DATASET_PRIORITY`); a pair must share the same dataset and the same `merged_LINKNO` (connected reaches of
