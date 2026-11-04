@@ -1,6 +1,6 @@
 """
-Apply the appropiate filters to the raw data from DataSream.
-The filtering process is documented in the README.md file at `docs`.
+Apply the appropriate filters to the raw data from DataStream.
+The filtering process is documented in `docs/1_Filtering.md`.
 This is a CLI script that takes the path to the raw observations .csv as an argument and outputs the filtered data to
 `data/<date>/filtered/` with the same filename. A log is saved in the same folder.
 

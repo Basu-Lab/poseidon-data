@@ -4,11 +4,11 @@ Computes daily loads and diagnostics (Flux Bias, SD Ratio, RMSE, R2).
 
 Usage
 -----
-    uv run run_wrtds.py <path_to_timeseries_solute_dir>
+    uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir>
 
 Example
 -------
-    uv run run_wrtds.py data/2026-08-11_2/timeseries/nitrate
+    uv run python src/poseidon_data/run_wrtds.py data/consolidated/2026-10-07/timeseries/nitrate
 """
 
 import argparse

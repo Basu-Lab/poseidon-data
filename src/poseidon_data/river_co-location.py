@@ -1,3 +1,20 @@
+"""
+Co-locate WQ and Q (HYDAT) stations along the river network.
+Stations are snapped to the nearest river link within 5 km, preferring GEOGLOWS v2 over HydroRIVERS. Connected links
+of equal Strahler order are merged into a single river segment, and each WQ station is paired with the closest Q
+station within 5 km on the same merged segment of the same dataset.
+
+Metadata:
+    Author: Manuel Álvarez Chaves (Oct. 8, 2026)
+
+Usage
+-----
+    uv run python src/poseidon_data/river_co-location.py <path_to_gis_dir>
+        [--q-stations <path>] [--geoglows-dir <path>] [--hydrorivers <path>]
+
+Output: <gis_dir>/colocation-map_river.json ({wq_id: q_id})
+"""
+
 import argparse
 import json
 import sys

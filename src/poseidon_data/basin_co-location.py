@@ -1,3 +1,23 @@
+"""
+Co-locate WQ and Q (HYDAT) stations by comparing their upstream basins.
+For every WQ station, all Q stations within 5 km are candidates. Both basins are delineated with `delineator` and the
+closest Q station whose basin overlaps the WQ basin by >= 95% in both directions is kept. Delineated basins are cached
+in `<gis_dir>/basins/{wq,q}/` and re-delineated only if the station moved.
+
+Metadata:
+    Author: Manuel Álvarez Chaves (Oct. 8, 2026)
+
+Usage
+-----
+    uv run python src/poseidon_data/basin_co-location.py <path_to_gis_dir> [--q-stations <HYDAT_Stations.geojson>]
+
+Outputs (in <gis_dir>)
+----------------------
+    colocation-map_basin.json        {wq_id: q_id}
+    colocation-report_basin.txt      areas, snap distances and overlaps of every pair tested
+    basins/{wq,q}/<id>.geojson       cached basins
+"""
+
 import argparse
 import json
 import math
@@ -211,7 +231,7 @@ def main():
             snap_q = q_proj["snap_dist_m"].iloc[0]
             table += (
                 f"\n{wq_id:<15} | {area_wq:<15.2f} | {snap_wq:<12.0f} | {q_id:<15} | {area_q:<15.2f} | "
-                f"{snap_q:<12.0f} | {overlap_wq_in_q:<15.2f} | {overlap_q_in_wq:<15.2f} | {str(passes):<10}"
+                f"{snap_q:<12.0f} | {overlap_wq_in_q:<15.2f} | {overlap_q_in_wq:<15.2f} | {passes!s:<10}"
             )
 
             if passes:

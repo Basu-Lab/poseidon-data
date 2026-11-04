@@ -19,7 +19,7 @@ class BaseDataFilter:
         "Above Detection/Quantification Limit",
     ]
 
-    # Minimum number of stations required to compute a median for the deterction limit in the imputation fallback.
+    # Minimum number of stations required to compute a median for the detection limit in the imputation fallback.
     NUM_STATIONS_FOR_MEDIAN_IMPUTATION: ClassVar[int] = 3
 
     def __init__(self, variable_name: str, logger=None, verbose: bool = False):

@@ -1,3 +1,25 @@
+"""
+Export one CSV time series per WQ station, combining discrete concentrations with the daily streamflow of the
+co-located Q station. Output columns are `Date,Q,Conc,Uncen` (`Uncen = False` for censored values), as expected by
+`run_wrtds.py`.
+
+Metadata:
+    Author: Manuel Álvarez Chaves (Sep. 3, 2026)
+
+Usage
+-----
+    uv run python src/poseidon_data/create_timeseries.py <daily-concentration_<solute>.json>
+        [-m <colocation-map.json>] [-q <streamflow.nc>] [--only-colocated]
+
+The streamflow dataset must be readable by xarray and contain a `q_cms` variable indexed by `gauge_id` (HYDAT ID).
+
+Example
+-------
+    uv run python src/poseidon_data/create_timeseries.py data/consolidated/2026-10-07/merged/daily-concentration_nitrate.json \\
+        -m data/consolidated/2026-10-07/gis/colocation-map_final.json -q <streamflow.nc> --only-colocated
+    -> data/consolidated/2026-10-07/timeseries/nitrate/<wq_id>.csv
+"""
+
 import argparse
 import json
 from pathlib import Path

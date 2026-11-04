@@ -13,13 +13,16 @@ Maintainer: Manuel Álvarez Chaves (original scripts by Juliane Mai and Meghan M
 - Python >= 3.12, managed with `uv` (`uv sync`, `uv run ...`). Package lives in `src/poseidon_data/`.
 - `wrtds-py` is an editable local dependency at `../wrtds-py`; `datastream-py` comes from GitHub.
 - `download.py` needs `API_KEY=...` in `.env` at the repo root (DataStream API key).
-- External data (not in this repo) is hard-coded under `/Users/manuel/Projects/basin-factory/data/`:
-  HYDAT (`HYDAT/polygons/HYDAT_Stations.geojson`, `HYDAT_PourPoints.geojson`, `HYDAT_Basins.geojson`),
-  GEOGLOWS v2 streams (`GEOGLOWSv2/streams/streams_<VPU>.gpkg`) and HydroRIVERS (`HydroRIVERS/HydroRIVERS_v10_ar.shp`).
+- External data (not in this repo) lives under `EXTERNAL_DATA_DIR` (`.env`; defaults to
+  `/Users/manuel/Projects/basin-factory/data/`), resolved in `utils/paths.py`: HYDAT
+  (`HYDAT/polygons/HYDAT_Stations.geojson`), GEOGLOWS v2 streams (`GEOGLOWSv2/streams/streams_<VPU>.gpkg`) and
+  HydroRIVERS (`HydroRIVERS/HydroRIVERS_v10_ar.shp`). Co-location scripts take these as CLI defaults.
 - `delineator` keeps its MERIT data (~16 GB) in `~/Library/Application Support/delineator`.
 - No test suite and no linter config. Ruff (`uvx ruff check`) is used ad hoc. Validate changes by running the
   script on real data in a scratch output directory (never overwrite `data/` outputs without asking).
-- `data/` is git-ignored. `notebooks/` holds exploratory checks (e.g. `compare_colocation.ipynb`).
+- `data/` and `notebooks/` are git-ignored but are included in the Zenodo archive of the results. `notebooks/`
+  harmonizes the co-location maps (`compare_colocation.ipynb` -> `gis/colocation-map_final.json`), post-processes
+  WRTDS results and makes the figures.
 
 ## Pipeline
 
@@ -30,7 +33,7 @@ Steps run in order, as separate CLI scripts. Only steps 1–3 are registered ent
 | # | Script | Input | Output |
 |---|--------|-------|--------|
 | 1 | `download.py` | DataStream API (incremental since the newest `data/<date>/` unless `--full-pull`) | `data/<date>/raw/{observations,locations,metadata}_<stem>.csv` |
-| 1b | `merge_pulls.py <data_dir> --run-date D` | all `data/<date>/raw/` pulls (also legacy file names) | `data/consolidated/<D>/raw_compiled/`, deduplicated by `Id`/`DOI`, newest pull wins |
+| 1b | `python -m poseidon_data.merge_pulls <data_dir> --run-date D` | all `data/<date>/raw/` pulls (also legacy file names) | `data/consolidated/<D>/raw_compiled/`, deduplicated by `Id`/`DOI`, newest pull wins |
 | 1c | `preprocessing/tp.py <raw_dir>` | raw/raw_compiled dir | `preprocessed/`: filtered-fraction TP observations moved to Orthophosphate (inputs never modified) |
 | 2 | `filter.py <observations_<stem>.csv>` | one observations CSV | `<parent>/../filtered/observations_<stem>.csv` + `stats_<stem>.json` |
 | 3 | `merge.py <filtered_dir>` | filtered CSVs + locations from `preprocessed/` → `raw/` → `raw_compiled/` | `merged/daily-concentration_<species>.json` + `stats_<species>.json` |
@@ -51,8 +54,8 @@ GeoJSON for any map. Most scripts derive their output location from the input pa
 - **Variables vs species.** DataStream `CharacteristicName`s ("Nitrate", "Total Phosphorus, mixed forms", ...)
   map to file stems (`nitrate`, `total-phosphorus-mixed-forms`). Merged *species* are `nitrate`
   (= Nitrate + Nitrite, or "Inorganic nitrogen (nitrate and nitrite)"), `total-nitrogen`, `total-phosphorus`,
-  `orthophosphate`. The variable dicts are duplicated in `download.py`, `filter.py`, `merge.py` and
-  `merge_pulls.py`; keep them in sync when adding a variable.
+  `orthophosphate`. Variables, the downloaded subset and species are defined once in `utils/variables.py`
+  (used by `download.py`, `merge_pulls.py`, `filter.py`, `merge.py`); legacy pull file names are derived from it.
 - **Filtering** (`utils/filters/`): `BaseDataFilter.apply` runs 7 steps (incomplete rows, invalid
   categories/fractions, River/Stream & >= 1980, unit + speciation conversion to mg/L "as N"/"as P", detection-limit
   imputation with station-median fallback, non-positive, outliers > median + 6·IQR). `NitrogenFilter` and
@@ -86,14 +89,11 @@ GeoJSON for any map. Most scripts derive their output location from the input pa
 
 ## To do
 
-Found while reviewing `src/` (2026-11-03). Deferred: current focus is the co-location workflow.
-
-- [ ] `download.py`: `datetime.now(timezone.UTC)` raises `AttributeError` (two places); should be `timezone.utc`.
-  `1-download` currently fails at startup.
-- [ ] `filter.py`: docstring says `<variable-stem>_observations.csv`, but the code expects `observations_<stem>.csv`.
-- [ ] `merge_pulls.py`: usage shows a `merge-pulls` command that is not registered in `pyproject.toml`.
-- [ ] Variable/species dicts are duplicated in `download.py`, `filter.py`, `merge.py` and `merge_pulls.py`;
-  consider a single shared module.
+- [ ] `wrtds-py` is an editable path dependency (`../wrtds-py`), so `uv sync` fails outside this machine. Switch
+  `pyproject.toml` to the PyPI release (`wrtds-py>=1.0.0`) once it is published, drop the `[tool.uv.sources]` entry,
+  re-lock and remove the note in `README.md`.
+- [ ] Add a `CITATION.cff` (authors, title, version, license, Zenodo DOI) before the Zenodo release, and link it
+  from `README.md`.
 
 ## Code style
 

@@ -19,7 +19,7 @@ def find_name_from_path(path: Path) -> str:
     raise ValueError(f"Could not find a valid name in the path: {path}")
 
 def compute_merged_linkno(gdf: gpd.GeoDataFrame, name: str) -> gpd.GeoDataFrame:
-    """Tranverses the river network to group connected segments of the same stream order into a single 'river'
+    """Traverses the river network to group connected segments of the same stream order into a single 'river'
     segment."""
 
     link_col, dslink_col, order_col = COLS_MERGE[name]

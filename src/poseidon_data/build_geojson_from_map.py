@@ -1,3 +1,21 @@
+"""
+Build a GeoJSON of co-located WQ and Q stations from a co-location map ({wq_id: q_id}).
+Works with any map (basin, river or harmonized). Each Q station lists the WQ stations it serves in `colocated_id` as a
+comma-separated string.
+
+Metadata:
+    Author: Manuel Álvarez Chaves (Aug. 28, 2026)
+
+Usage
+-----
+    uv run python src/poseidon_data/build_geojson_from_map.py <path_to_map.json> [-wq <path>] [-q <path>] [-o <path>]
+
+Example
+-------
+    uv run python src/poseidon_data/build_geojson_from_map.py data/consolidated/2026-10-07/gis/colocation-map_final.json
+    -> data/consolidated/2026-10-07/gis/colocated-stations_wq-q.geojson
+"""
+
 import argparse
 import json
 import re

@@ -1,3 +1,21 @@
+"""
+Build a GeoJSON of all WQ stations from the merged daily-concentration JSON files.
+Coordinates are converted from the station CRS (UNKWN/WGS84, NAD27, NAD83) to WGS84. A station that appears in several
+species files becomes a single feature, with its species stored as a comma-separated string.
+
+Metadata:
+    Author: Manuel Álvarez Chaves (June 8, 2026)
+
+Usage
+-----
+    uv run python src/poseidon_data/build_geojson_from_merged.py <path_to_merged_dir> [-o <output_dir>]
+
+Example
+-------
+    uv run python src/poseidon_data/build_geojson_from_merged.py data/consolidated/2026-10-07/merged
+    -> data/consolidated/2026-10-07/gis/station-locations_wq.geojson
+"""
+
 import argparse
 import json
 import math

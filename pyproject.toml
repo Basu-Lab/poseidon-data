@@ -1,7 +1,7 @@
 [project]
 name = "poseidon-data"
 version = "0.1.0"
-description = "Add your description here"
+description = "Daily nitrogen and phosphorus concentrations and loads for Canadian rivers from DataStream, HYDAT and WRTDS-K."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
