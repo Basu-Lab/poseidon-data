@@ -218,7 +218,9 @@ def years_mean_above_max_obs(df_daily: pd.DataFrame) -> list[int]:
 # =============================================================================
 
 
-def process_station(file_path: Path, out_csv_path: Path, st_meta: dict) -> dict:
+def process_station(
+    file_path: Path, out_csv_path: Path, st_meta: dict, q_station_id: str | None
+) -> dict:
     """Loads, fits, computes loads and diagnostics for one station; returns its record."""
     # 1. Load
     df_q, df_wq, conc_raw = load_station(file_path)
@@ -247,6 +249,7 @@ def process_station(file_path: Path, out_csv_path: Path, st_meta: dict) -> dict:
         "latitude": st_meta.get("latitude"),
         "longitude": st_meta.get("longitude"),
         "crs": st_meta.get("crs"),
+        "Q_station_id": q_station_id,
         "years_record": f"{min_year}-{max_year}",
         "median_obs_per_year": float(conc_raw.groupby(years).count().median()),
         **metrics,
@@ -276,7 +279,7 @@ def main():
         print(f"Error: Directory '{ts_dir}' does not exist.")
         sys.exit(1)
 
-    files_ts = sorted(ts_dir.glob("*.csv"))
+    files_ts = sorted(ts_dir.glob("*.csv"))[:10]
     if not files_ts:
         print(f"No CSV files found in '{ts_dir}'. Exiting.")
         sys.exit(0)
@@ -291,6 +294,7 @@ def main():
     report_path = path_results / "report.txt"
     summary_path = path_results / f"summary_{solute}.json"
     metadata_path = path_project / "merged" / f"daily-concentration_{solute}.json"
+    colocation_path = path_project / "gis" / "colocation-map_final.json"
 
     if not report_path.exists():
         banner = "=" * 60
@@ -302,11 +306,22 @@ def main():
     metadata = read_json(metadata_path)
     summary = read_json(summary_path)
 
-    # Ensure existing cached records also contain the status field
-    missing_status = [r for r in summary.values() if "status" not in r]
-    for record in missing_status:
-        record["status"] = "doesn't pass" if is_poor_fit(record) else "passes"
-    if missing_status:
+    colocation_map = read_json(colocation_path)
+    if not colocation_map:
+        print(f"Error: Co-location map '{colocation_path}' is missing or empty.")
+        sys.exit(1)
+
+    # Ensure existing cached records also contain the status and Q station fields
+    updated = False
+    for gauge_id, record in summary.items():
+        if "status" not in record:
+            record["status"] = "doesn't pass" if is_poor_fit(record) else "passes"
+            updated = True
+        q_station_id = colocation_map.get(gauge_id)
+        if record.get("Q_station_id", object()) != q_station_id:
+            record["Q_station_id"] = q_station_id
+            updated = True
+    if updated:
         write_json(summary_path, summary)
 
     discarded_count = 0
@@ -337,7 +352,10 @@ def main():
 
         try:
             record = process_station(
-                file_path, out_csv_path, metadata.get(gauge_id, {})
+                file_path,
+                out_csv_path,
+                metadata.get(gauge_id, {}),
+                colocation_map.get(gauge_id),
             )
         except ValueError as e:
             discarded_count += 1
@@ -375,7 +393,7 @@ def main():
         f"{'Discarded due to errors':<50}: {discarded_count}\n"
         f"{'Poor fit (|bias| > 10% or ratio outside 0.5-1.5)':<50}: {poor_fit_count}\n"
         f"{'Valid / Reliable stations':<50}: {valid_count}\n"
-        f"{'Total fitting time':<50}: {elapsed_time:.2f} seconds\n"
+        f"{'Total fitting time':<50}: {int(elapsed_time)} s\n"
         f"{'-' * 60}\n"
     )
 
