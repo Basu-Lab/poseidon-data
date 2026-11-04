@@ -14,6 +14,7 @@ Example
 import argparse
 import json
 import sys
+import time
 import warnings
 from contextlib import contextmanager
 from pathlib import Path
@@ -236,8 +237,9 @@ def process_station(file_path: Path, out_csv_path: Path, st_meta: dict) -> dict:
 
     df_daily.to_csv(out_csv_path, date_format="%Y-%m-%d")
 
-    # 5. Diagnostics
+    # 5. Diagnostics & Status Check
     metrics = calculate_diagnostics(df_wq, df_daily)
+    status = "doesn't pass" if is_poor_fit(metrics) else "passes"
 
     return {
         "location_id": st_meta.get("location_id", file_path.stem),
@@ -248,6 +250,7 @@ def process_station(file_path: Path, out_csv_path: Path, st_meta: dict) -> dict:
         "years_record": f"{min_year}-{max_year}",
         "median_obs_per_year": float(conc_raw.groupby(years).count().median()),
         **metrics,
+        "status": status,
         # Informational only: not part of is_poor_fit
         "years_mean_above_max_obs": years_mean_above_max_obs(df_daily),
         "annual_load_kg": {
@@ -299,8 +302,17 @@ def main():
     metadata = read_json(metadata_path)
     summary = read_json(summary_path)
 
+    # Ensure existing cached records also contain the status field
+    missing_status = [r for r in summary.values() if "status" not in r]
+    for record in missing_status:
+        record["status"] = "doesn't pass" if is_poor_fit(record) else "passes"
+    if missing_status:
+        write_json(summary_path, summary)
+
     discarded_count = 0
     poor_fit_count = 0
+
+    start_time = time.perf_counter()
 
     pbar = tqdm(
         files_ts,
@@ -351,6 +363,8 @@ def main():
                 f"max observed Conc in years {years_str}",
             )
 
+    elapsed_time = time.perf_counter() - start_time
+
     total_stations = len(files_ts)
     valid_count = total_stations - discarded_count - poor_fit_count
     summary_report = (
@@ -361,6 +375,7 @@ def main():
         f"{'Discarded due to errors':<50}: {discarded_count}\n"
         f"{'Poor fit (|bias| > 10% or ratio outside 0.5-1.5)':<50}: {poor_fit_count}\n"
         f"{'Valid / Reliable stations':<50}: {valid_count}\n"
+        f"{'Total fitting time':<50}: {elapsed_time:.2f} seconds\n"
         f"{'-' * 60}\n"
     )
 
