@@ -1,6 +1,6 @@
 # poseidon-data
 
-*Last modified: 2026-11-04*
+*Last modified: 2026-11-05*
 
 Pipeline that downloads Canadian water-quality (WQ) observations of nitrogen and phosphorus species from the
 DataStream API, cleans and merges them into daily concentration series, co-locates WQ stations with HYDAT
@@ -42,7 +42,7 @@ Steps run in order, as separate CLI scripts. Only steps 1–3 are registered ent
 | 5b | `river_co-location.py <gis_dir>` | WQ stations + HYDAT + GEOGLOWS/HydroRIVERS | `gis/colocation-map_river.json` |
 | 6 | `build_geojson_from_map.py <map.json>` | a co-location map (basin, stream or harmonized) | `colocated-stations_wq-q.geojson` next to the map |
 | 7 | `create_timeseries.py <daily-concentration_X.json> -m <map> -q <q.nc>` | merged JSON + map + xarray Q (`q_cms`, `gauge_id`) | `timeseries/<solute>/<wq_id>.csv` (`Date,Q,Conc,Uncen`) |
-| 8 | `run_wrtds.py <timeseries/<solute>>` | station CSVs | `results/<solute>/<id>.csv`, `results/summary_<solute>.json`, `results/report.txt` |
+| 8 | `run_wrtds.py <timeseries/<solute>>` | station CSVs (or one `<id>.csv`: always re-fitted, overwrites its record) | `results/<solute>/<id>.csv`, `results/summary_<solute>.json`, `results/report.txt` |
 
 The basin and stream maps are harmonized into a final map outside these scripts (notebooks); step 6 builds the
 GeoJSON for any map. Most scripts derive their output location from the input path, so the `data/<date>/`

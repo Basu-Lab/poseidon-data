@@ -5,10 +5,15 @@ Computes daily loads and diagnostics (Flux Bias, SD Ratio, RMSE, R2).
 Usage
 -----
     uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir>
+    uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir>/<station_id>.csv
+
+Stations with cached results are skipped when a directory is passed. A single station CSV
+is always re-fitted, and its record in summary_<solute>.json and results CSV are overwritten.
 
 Example
 -------
     uv run python src/poseidon_data/run_wrtds.py data/consolidated/2026-10-07/timeseries/nitrate
+    uv run python src/poseidon_data/run_wrtds.py data/consolidated/2026-10-07/timeseries/nitrate/12345.csv
 """
 
 import argparse
@@ -271,18 +276,28 @@ def main():
     parser = argparse.ArgumentParser(
         description="Run WRTDS and WRTDS-K on a specific solute timeseries directory."
     )
-    parser.add_argument("ts_dir", type=Path, help="Path to timeseries directory.")
+    parser.add_argument(
+        "ts_path",
+        type=Path,
+        help="Path to a timeseries solute directory, or to a single station CSV in one "
+        "(always re-fitted, overwriting its cached results).",
+    )
     args = parser.parse_args()
 
-    ts_dir: Path = args.ts_dir
-    if not ts_dir.is_dir():
-        print(f"Error: Directory '{ts_dir}' does not exist.")
+    ts_path: Path = args.ts_path
+    single_station = ts_path.is_file() and ts_path.suffix == ".csv"
+    if single_station:
+        ts_dir = ts_path.parent
+        files_ts = [ts_path]
+    elif ts_path.is_dir():
+        ts_dir = ts_path
+        files_ts = sorted(ts_dir.glob("*.csv"))
+        if not files_ts:
+            print(f"No CSV files found in '{ts_dir}'. Exiting.")
+            sys.exit(0)
+    else:
+        print(f"Error: '{ts_path}' is not a directory or a station CSV file.")
         sys.exit(1)
-
-    files_ts = sorted(ts_dir.glob("*.csv"))
-    if not files_ts:
-        print(f"No CSV files found in '{ts_dir}'. Exiting.")
-        sys.exit(0)
 
     # Paths
     solute = ts_dir.name
@@ -341,8 +356,10 @@ def main():
         out_csv_path = out_solute_dir / f"{gauge_id}.csv"
 
         # Reuse cached results if both the output CSV and summary record exist
+        # (a single station passed explicitly is always re-fitted)
         is_cached = (
-            out_csv_path.exists()
+            not single_station
+            and out_csv_path.exists()
             and out_csv_path.stat().st_size > 0
             and gauge_id in summary
         )
@@ -357,15 +374,13 @@ def main():
                 metadata.get(gauge_id, {}),
                 colocation_map.get(gauge_id),
             )
-        except ValueError as e:
-            discarded_count += 1
-            append_to_report(report_path, solute, f"Station {gauge_id}: {e}")
-            continue
         except Exception as e:
             discarded_count += 1
-            append_to_report(
-                report_path, solute, f"Station {gauge_id} (Unexpected error): {e}"
-            )
+            label = "" if isinstance(e, ValueError) else " (Unexpected error)"
+            message = f"Station {gauge_id}{label}: {e}"
+            append_to_report(report_path, solute, message)
+            if single_station:
+                print(f"{message}\nExisting results for {gauge_id} (if any) were kept.")
             continue
 
         summary[gauge_id] = record
