@@ -209,13 +209,13 @@ def is_poor_fit(metrics: dict) -> bool:
     return bad_flux or bad_ratio
 
 
-def years_mean_above_max_obs(df_daily: pd.DataFrame) -> list[int]:
-    """Years (with observations) where mean ConcKalman >= max observed Conc."""
+def years_mean_above_max_obs(df_daily: pd.DataFrame) -> str:
+    """Comma-separated years (with observations) where mean ConcKalman >= max observed Conc."""
     annual = df_daily.groupby(df_daily.index.year).agg(
         mean_kalman=("ConcKalman", "mean"), max_obs=("ConcObs", "max")
     )
     annual = annual.dropna(subset=["max_obs"])
-    return [int(y) for y in annual.index[annual["mean_kalman"] >= annual["max_obs"]]]
+    return ",".join(str(y) for y in annual.index[annual["mean_kalman"] >= annual["max_obs"]])
 
 
 # =============================================================================
@@ -246,7 +246,7 @@ def process_station(
 
     # 5. Diagnostics & Status Check
     metrics = calculate_diagnostics(df_wq, df_daily)
-    status = "doesn't pass" if is_poor_fit(metrics) else "passes"
+    status = "rejected" if is_poor_fit(metrics) else "accepted"
 
     return {
         "location_id": st_meta.get("location_id", file_path.stem),
@@ -330,7 +330,7 @@ def main():
     updated = False
     for gauge_id, record in summary.items():
         if "status" not in record:
-            record["status"] = "doesn't pass" if is_poor_fit(record) else "passes"
+            record["status"] = "rejected" if is_poor_fit(record) else "accepted"
             updated = True
         q_station_id = colocation_map.get(gauge_id)
         if record.get("Q_station_id", object()) != q_station_id:
@@ -388,12 +388,11 @@ def main():
         poor_fit_count += is_poor_fit(record)
 
         if record["years_mean_above_max_obs"]:
-            years_str = ", ".join(map(str, record["years_mean_above_max_obs"]))
             append_to_report(
                 report_path,
                 solute,
                 f"Station {gauge_id} (Warning): annual mean ConcKalman >= "
-                f"max observed Conc in years {years_str}",
+                f"max observed Conc in years {record['years_mean_above_max_obs']}",
             )
 
     elapsed_time = time.perf_counter() - start_time
