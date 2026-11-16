@@ -6,9 +6,14 @@ Usage
 -----
     uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir>
     uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir>/<station_id>.csv
+    uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir> --no-expansion
 
 Stations with cached results are skipped when a directory is passed. A single station CSV
 is always re-fitted, and its record in summary_<solute>.json and results CSV are overwritten.
+
+By default the WRTDS windows are expanded at grid nodes with too few observations. With
+--no-expansion they are kept fixed (such nodes are NaN) and the outputs are written to
+results_no-expansion/ instead of results/, so the cached default results are not reused.
 
 Example
 -------
@@ -35,6 +40,9 @@ warnings.filterwarnings("ignore", category=UserWarning, module="wrtds_py")
 
 SECONDS_PER_DAY_KG_CONV = 86.4  # (1000 L/m^3) * (1 kg / 10^6 mg) * 86400 s/day
 MIN_OBSERVATIONS = 30
+
+RESULTS_DIR = "results"
+RESULTS_DIR_NO_EXPANSION = "results_no-expansion"
 
 # Poor-fit thresholds
 MAX_ABS_FLUX_BIAS = 10.0  # percent
@@ -121,16 +129,24 @@ def load_station(file_path: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series
 # =============================================================================
 
 
-def fit_models(df_wq: pd.DataFrame, df_q: pd.DataFrame) -> pd.DataFrame:
+def build_wrtds(allow_expansion: bool = True) -> WRTDS:
+    """Returns an unfitted WRTDS model with the pipeline's window settings."""
+    return WRTDS(
+        window_time=7.0,
+        window_discharge=2.0,
+        window_season=0.5,
+        min_num_obs=MIN_OBSERVATIONS,
+        min_num_uncen=MIN_OBSERVATIONS,
+        allow_expansion=allow_expansion,
+    )
+
+
+def fit_models(
+    df_wq: pd.DataFrame, df_q: pd.DataFrame, allow_expansion: bool = True
+) -> pd.DataFrame:
     """Fits WRTDS and WRTDS-K; returns daily predictions with observations attached."""
     with silence_inner_tqdm():
-        model = WRTDS(
-            window_time=7.0,
-            window_discharge=2.0,
-            window_season=0.5,
-            min_num_obs=MIN_OBSERVATIONS,
-            min_num_uncen=MIN_OBSERVATIONS,
-        )
+        model = build_wrtds(allow_expansion)
         model.fit(df_wq, df_q)
         df_base = model.predict(df_q)
 
@@ -224,14 +240,18 @@ def years_mean_above_max_obs(df_daily: pd.DataFrame) -> str:
 
 
 def process_station(
-    file_path: Path, out_csv_path: Path, st_meta: dict, q_station_id: str | None
+    file_path: Path,
+    out_csv_path: Path,
+    st_meta: dict,
+    q_station_id: str | None,
+    allow_expansion: bool = True,
 ) -> dict:
     """Loads, fits, computes loads and diagnostics for one station; returns its record."""
     # 1. Load
     df_q, df_wq, conc_raw = load_station(file_path)
 
     # 2. Fit models
-    df_daily = fit_models(df_wq, df_q)
+    df_daily = fit_models(df_wq, df_q, allow_expansion)
 
     # 3. Trim to full calendar years of the sampling record
     years = conc_raw.index.year
@@ -282,7 +302,14 @@ def main():
         help="Path to a timeseries solute directory, or to a single station CSV in one "
         "(always re-fitted, overwriting its cached results).",
     )
+    parser.add_argument(
+        "--no-expansion",
+        action="store_true",
+        help="Keep the WRTDS windows fixed instead of expanding them at grid nodes with "
+        f"too few observations. Outputs go to '{RESULTS_DIR_NO_EXPANSION}/'.",
+    )
     args = parser.parse_args()
+    allow_expansion = not args.no_expansion
 
     ts_path: Path = args.ts_path
     single_station = ts_path.is_file() and ts_path.suffix == ".csv"
@@ -302,7 +329,9 @@ def main():
     # Paths
     solute = ts_dir.name
     path_project = ts_dir.parent.parent
-    path_results = path_project / "results"
+    path_results = path_project / (
+        RESULTS_DIR if allow_expansion else RESULTS_DIR_NO_EXPANSION
+    )
     out_solute_dir = path_results / solute
     out_solute_dir.mkdir(parents=True, exist_ok=True)
 
@@ -373,6 +402,7 @@ def main():
                 out_csv_path,
                 metadata.get(gauge_id, {}),
                 colocation_map.get(gauge_id),
+                allow_expansion,
             )
         except Exception as e:
             discarded_count += 1
@@ -401,7 +431,8 @@ def main():
     valid_count = total_stations - discarded_count - poor_fit_count
     summary_report = (
         f"\n{'-' * 60}\n"
-        f"RUN SUMMARY FOR: {solute.upper()}\n"
+        f"RUN SUMMARY FOR: {solute.upper()}"
+        f"{'' if allow_expansion else ' (no window expansion)'}\n"
         f"{'-' * 60}\n"
         f"{'Total stations (CSV files)':<50}: {total_stations}\n"
         f"{'Discarded due to errors':<50}: {discarded_count}\n"

@@ -1,6 +1,6 @@
 # poseidon-data
 
-*Last modified: 2026-11-05*
+*Last modified: 2026-11-16*
 
 Pipeline that downloads Canadian water-quality (WQ) observations of nitrogen and phosphorus species from the
 DataStream API, cleans and merges them into daily concentration series, co-locates WQ stations with HYDAT
@@ -43,6 +43,7 @@ Steps run in order, as separate CLI scripts. Only steps 1–3 are registered ent
 | 6 | `build_geojson_from_map.py <map.json>` | a co-location map (basin, stream or harmonized) | `colocated-stations_wq-q.geojson` next to the map |
 | 7 | `create_timeseries.py <daily-concentration_X.json> -m <map> -q <q.nc>` | merged JSON + map + xarray Q (`q_cms`, `gauge_id`) | `timeseries/<solute>/<wq_id>.csv` (`Date,Q,Conc,Uncen`) |
 | 8 | `run_wrtds.py <timeseries/<solute>>` | station CSVs (or one `<id>.csv`: always re-fitted, overwrites its record) | `results/<solute>/<id>.csv`, `results/summary_<solute>.json`, `results/report.txt` |
+| 8b | `run_wrtds_cv.py <timeseries/<solute>> [--folds K]` | station CSVs (or one `<id>.csv`: always re-fitted) | `results/cv_summary_<solute>.json` (out-of-sample metrics per fold only), `results/cv_report.txt` |
 
 The basin and stream maps are harmonized into a final map outside these scripts (notebooks); step 6 builds the
 GeoJSON for any map. Most scripts derive their output location from the input path, so the `data/<date>/`
@@ -67,6 +68,12 @@ GeoJSON for any map. Most scripts derive their output location from the input pa
   `UNKWN` (treated as WGS84), `WGS84`, `NAD27` (EPSG:4267), `NAD83` (EPSG:4269).
 - **WRTDS**: windows 7 yr / 2 lnQ / 0.5 season, WRTDS-K `rho=0.9`. Poor fit = |flux bias| > 10% or SD ratio outside
   0.5–1.5. Loads in kg/day (`Q [m³/s] · C [mg/L] · 86.4`). Results are cached per station and reused on re-runs.
+  `--no-expansion` (steps 8 and 8b) keeps the windows fixed instead of expanding them at sparse grid nodes
+  (those nodes are NaN) and writes to `results_no-expansion/` so the cached default results are not reused.
+- **WRTDS cross-validation** (`run_wrtds_cv.py`): random k-fold split of the WQ samples (default 5, `SEED = 42`
+  per station); WRTDS and WRTDS-K are fitted on k-1 folds (held-out samples also excluded from the Kalman filter)
+  and the metrics are computed on the held-out fold (`d_ratio` uses the full daily WRTDS-K series). Folds trained
+  on < 30 (uncensored) samples only raise a warning in `cv_report.txt`, and their metrics are null.
 
 ## Spatial / co-location conventions
 
