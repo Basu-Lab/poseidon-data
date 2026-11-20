@@ -7,6 +7,11 @@ Usage
     uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir>
     uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir>/<station_id>.csv
     uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir> --no-expansion
+    uv run python src/poseidon_data/run_wrtds.py <path_to_timeseries_solute_dir> --workers 8
+
+Stations are fitted in parallel with --workers (one process per station). Workers only
+fit; the main process writes the summary, the report and the progress bar, so logs stay
+in one place.
 
 Stations with cached results are skipped when a directory is passed. A single station CSV
 is always re-fitted, and its record in summary_<solute>.json and results CSV are overwritten.
@@ -35,6 +40,8 @@ import json
 import sys
 import time
 import warnings
+from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -104,7 +111,12 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def write_summary(json_path: Path, summary: dict) -> None:
-    """Writes the summary JSON and the same records, without annual loads, as CSV."""
+    """Writes the summary JSON and the same records, without annual loads, as CSV.
+
+    Records are sorted by station ID, so the output does not depend on the order in
+    which parallel fits finish.
+    """
+    summary = dict(sorted(summary.items()))
     write_json(json_path, summary)
     df = pd.DataFrame.from_dict(summary, orient="index").drop(
         columns="annual_load_kg", errors="ignore"
@@ -321,6 +333,37 @@ def process_station(
     }
 
 
+def fit_station(file_path: Path, *args) -> tuple[str, dict | None, str | None]:
+    """Runs process_station and returns (gauge_id, record, error message).
+
+    Errors are returned instead of raised so that a worker process never writes to the
+    console or the report; the main process does all the logging.
+    """
+    gauge_id = file_path.stem
+    try:
+        return gauge_id, process_station(file_path, *args), None
+    except Exception as e:
+        label = "" if isinstance(e, ValueError) else " (Unexpected error)"
+        return gauge_id, None, f"Station {gauge_id}{label}: {e}"
+
+
+def run_stations(tasks: list[tuple], workers: int) -> Iterator[tuple]:
+    """Yields fit_station results, in completion order when running in parallel."""
+    if workers == 1:
+        for task in tasks:
+            yield fit_station(*task)
+        return
+
+    with ProcessPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(fit_station, *task) for task in tasks]
+        try:
+            for future in as_completed(futures):
+                yield future.result()
+        except BaseException:
+            executor.shutdown(wait=False, cancel_futures=True)
+            raise
+
+
 # =============================================================================
 # Main
 # =============================================================================
@@ -342,8 +385,17 @@ def main():
         help="Keep the WRTDS windows fixed instead of expanding them at grid nodes with "
         f"too few observations. Outputs go to '{RESULTS_DIR_NO_EXPANSION}/'.",
     )
+    parser.add_argument(
+        "-w",
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of stations fitted in parallel (default: 1).",
+    )
     args = parser.parse_args()
     allow_expansion = not args.no_expansion
+    if args.workers < 1:
+        parser.error("--workers must be a positive integer.")
 
     ts_path: Path = args.ts_path
     single_station = ts_path.is_file() and ts_path.suffix == ".csv"
@@ -408,19 +460,12 @@ def main():
 
     start_time = time.perf_counter()
 
-    pbar = tqdm(
-        files_ts,
-        desc=f"Processing {solute:<16}",
-        unit="station",
-        ascii=True,
-        dynamic_ncols=True,
-    )
-    for file_path in pbar:
+    # Reuse cached results if both the output CSV and an up-to-date summary record
+    # exist (a single station passed explicitly is always re-fitted)
+    tasks = []
+    for file_path in files_ts:
         gauge_id = file_path.stem
         out_csv_path = out_solute_dir / f"{gauge_id}.csv"
-
-        # Reuse cached results if both the output CSV and an up-to-date summary record
-        # exist (a single station passed explicitly is always re-fitted)
         is_cached = (
             not single_station
             and out_csv_path.exists()
@@ -430,22 +475,32 @@ def main():
         if is_cached:
             poor_fit_count += is_poor_fit(summary[gauge_id])
             continue
-
-        try:
-            record = process_station(
+        tasks.append(
+            (
                 file_path,
                 out_csv_path,
                 metadata.get(gauge_id, {}),
                 colocation_map.get(gauge_id),
                 allow_expansion,
             )
-        except Exception as e:
+        )
+
+    # Workers only fit; the summary, report and progress bar are written here
+    pbar = tqdm(
+        total=len(files_ts),
+        initial=len(files_ts) - len(tasks),
+        desc=f"Processing {solute:<16}",
+        unit="station",
+        ascii=True,
+        dynamic_ncols=True,
+    )
+    for gauge_id, record, error in run_stations(tasks, args.workers):
+        pbar.update()
+        if error:
             discarded_count += 1
-            label = "" if isinstance(e, ValueError) else " (Unexpected error)"
-            message = f"Station {gauge_id}{label}: {e}"
-            append_to_report(report_path, solute, message)
+            append_to_report(report_path, solute, error)
             if single_station:
-                print(f"{message}\nExisting results for {gauge_id} (if any) were kept.")
+                print(f"{error}\nExisting results for {gauge_id} (if any) were kept.")
             continue
 
         summary[gauge_id] = record
@@ -459,6 +514,7 @@ def main():
                 f"Station {gauge_id} (Warning): annual mean ConcKalman >= max observed "
                 f"Conc, no annual load in years {record['years_rejected']}",
             )
+    pbar.close()
 
     elapsed_time = time.perf_counter() - start_time
 
@@ -473,7 +529,7 @@ def main():
         f"{'Discarded due to errors':<50}: {discarded_count}\n"
         f"{'Poor fit (|flux bias| > 10%)':<50}: {poor_fit_count}\n"
         f"{'Valid / Reliable stations':<50}: {valid_count}\n"
-        f"{'Total fitting time':<50}: {int(elapsed_time)} s\n"
+        f"{'Total fitting time':<50}: {int(elapsed_time)} s (workers: {args.workers})\n"
         f"{'-' * 60}\n"
     )
 
