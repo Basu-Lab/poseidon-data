@@ -11,6 +11,14 @@ Usage
 Stations with cached results are skipped when a directory is passed. A single station CSV
 is always re-fitted, and its record in summary_<solute>.json and results CSV are overwritten.
 
+A fit is rejected when |flux bias| > 10%; the SD ratio (d_ratio) is reported as a metric only.
+Years without a load prediction for every day (e.g. partial first/last years or gaps in Q) are
+flagged in `years_incomplete` as `year:days_missing` pairs (e.g. "1980:127,1983:45"); their annual
+load only covers the predicted days. Years where the
+annual mean ConcKalman >= the maximum observed Conc are listed in `years_rejected` and get no
+annual load. The summary is written as JSON and, without the
+annual loads, as summary_<solute>.csv.
+
 By default the WRTDS windows are expanded at grid nodes with too few observations. With
 --no-expansion they are kept fixed (such nodes are NaN) and the outputs are written to
 results_no-expansion/ instead of results/, so the cached default results are not reused.
@@ -22,6 +30,7 @@ Example
 """
 
 import argparse
+import calendar
 import json
 import sys
 import time
@@ -44,9 +53,8 @@ MIN_OBSERVATIONS = 30
 RESULTS_DIR = "results"
 RESULTS_DIR_NO_EXPANSION = "results_no-expansion"
 
-# Poor-fit thresholds
+# Poor-fit threshold
 MAX_ABS_FLUX_BIAS = 10.0  # percent
-D_RATIO_RANGE = (0.5, 1.5)
 
 OUTPUT_COLUMNS = [
     "DecYear",
@@ -93,6 +101,15 @@ def read_json(path: Path) -> dict:
 def write_json(path: Path, data: dict) -> None:
     with path.open("w", encoding="utf-8") as f:
         json.dump(data, f, indent=4)
+
+
+def write_summary(json_path: Path, summary: dict) -> None:
+    """Writes the summary JSON and the same records, without annual loads, as CSV."""
+    write_json(json_path, summary)
+    df = pd.DataFrame.from_dict(summary, orient="index").drop(
+        columns="annual_load_kg", errors="ignore"
+    )
+    df.to_csv(json_path.with_suffix(".csv"), index=False)
 
 
 def append_to_report(report_file_path: Path, solute: str, message: str) -> None:
@@ -218,20 +235,32 @@ def calculate_diagnostics(df_wq: pd.DataFrame, df_daily: pd.DataFrame) -> dict:
 
 def is_poor_fit(metrics: dict) -> bool:
     d_flux = metrics.get("d_fluxbias")
-    d_rat = metrics.get("d_ratio")
-    lo, hi = D_RATIO_RANGE
-    bad_flux = d_flux is not None and abs(d_flux) > MAX_ABS_FLUX_BIAS
-    bad_ratio = d_rat is not None and not (lo <= d_rat <= hi)
-    return bad_flux or bad_ratio
+    return d_flux is not None and abs(d_flux) > MAX_ABS_FLUX_BIAS
 
 
-def years_mean_above_max_obs(df_daily: pd.DataFrame) -> str:
-    """Comma-separated years (with observations) where mean ConcKalman >= max observed Conc."""
+def fit_status(metrics: dict) -> tuple[str, str]:
+    """Returns the fit status and a short note with the reason when it is rejected."""
+    if not is_poor_fit(metrics):
+        return "accepted", ""
+    return "rejected", (
+        f"|flux bias| = {abs(metrics['d_fluxbias']):.2f}% > {MAX_ABS_FLUX_BIAS:g}%"
+    )
+
+
+def years_incomplete(df_daily: pd.DataFrame) -> str:
+    """Comma-separated `year:days_missing` for years without a load prediction for every day."""
+    num_days = df_daily["Load"].notna().groupby(df_daily.index.year).sum()
+    days_missing = [(366 if calendar.isleap(y) else 365) - n for y, n in num_days.items()]
+    return ",".join(f"{y}:{d}" for y, d in zip(num_days.index, days_missing) if d > 0)
+
+
+def years_above_max_obs(df_daily: pd.DataFrame) -> list[int]:
+    """Years (with observations) where mean ConcKalman >= max observed Conc."""
     annual = df_daily.groupby(df_daily.index.year).agg(
         mean_kalman=("ConcKalman", "mean"), max_obs=("ConcObs", "max")
     )
     annual = annual.dropna(subset=["max_obs"])
-    return ",".join(str(y) for y in annual.index[annual["mean_kalman"] >= annual["max_obs"]])
+    return [int(y) for y in annual.index[annual["mean_kalman"] >= annual["max_obs"]]]
 
 
 # =============================================================================
@@ -258,15 +287,17 @@ def process_station(
     min_year, max_year = int(years.min()), int(years.max())
     df_daily = df_daily.loc[f"{min_year}-01-01" : f"{max_year}-12-31"].copy()
 
-    # 4. Daily and annual loads
+    # 4. Daily and annual loads (no annual load for rejected years)
     df_daily["Load"] = df_daily["Q"] * df_daily["ConcKalman"] * SECONDS_PER_DAY_KG_CONV
     annual_loads = df_daily["Load"].resample("YE").sum()
+    rejected_years = years_above_max_obs(df_daily)
+    annual_loads = annual_loads[~annual_loads.index.year.isin(rejected_years)]
 
     df_daily.to_csv(out_csv_path, date_format="%Y-%m-%d")
 
     # 5. Diagnostics & Status Check
     metrics = calculate_diagnostics(df_wq, df_daily)
-    status = "rejected" if is_poor_fit(metrics) else "accepted"
+    status, status_note = fit_status(metrics)
 
     return {
         "location_id": st_meta.get("location_id", file_path.stem),
@@ -277,10 +308,13 @@ def process_station(
         "Q_station_id": q_station_id,
         "years_record": f"{min_year}-{max_year}",
         "median_obs_per_year": float(conc_raw.groupby(years).count().median()),
+        "num_obs": len(df_wq),
+        "num_uncen": int(df_wq["Uncen"].sum()),
         **metrics,
         "status": status,
-        # Informational only: not part of is_poor_fit
-        "years_mean_above_max_obs": years_mean_above_max_obs(df_daily),
+        "status_note": status_note,
+        "years_incomplete": years_incomplete(df_daily),
+        "years_rejected": ",".join(str(y) for y in rejected_years),
         "annual_load_kg": {
             str(ts.year): round(val, 3) for ts, val in annual_loads.items()
         },
@@ -355,18 +389,19 @@ def main():
         print(f"Error: Co-location map '{colocation_path}' is missing or empty.")
         sys.exit(1)
 
-    # Ensure existing cached records also contain the status and Q station fields
+    # Keep the status and Q station of cached records up to date
     updated = False
     for gauge_id, record in summary.items():
-        if "status" not in record:
-            record["status"] = "rejected" if is_poor_fit(record) else "accepted"
+        status, status_note = fit_status(record)
+        if (record.get("status"), record.get("status_note")) != (status, status_note):
+            record["status"], record["status_note"] = status, status_note
             updated = True
         q_station_id = colocation_map.get(gauge_id)
         if record.get("Q_station_id", object()) != q_station_id:
             record["Q_station_id"] = q_station_id
             updated = True
     if updated:
-        write_json(summary_path, summary)
+        write_summary(summary_path, summary)
 
     discarded_count = 0
     poor_fit_count = 0
@@ -384,13 +419,13 @@ def main():
         gauge_id = file_path.stem
         out_csv_path = out_solute_dir / f"{gauge_id}.csv"
 
-        # Reuse cached results if both the output CSV and summary record exist
-        # (a single station passed explicitly is always re-fitted)
+        # Reuse cached results if both the output CSV and an up-to-date summary record
+        # exist (a single station passed explicitly is always re-fitted)
         is_cached = (
             not single_station
             and out_csv_path.exists()
             and out_csv_path.stat().st_size > 0
-            and gauge_id in summary
+            and "years_incomplete" in summary.get(gauge_id, {})
         )
         if is_cached:
             poor_fit_count += is_poor_fit(summary[gauge_id])
@@ -414,15 +449,15 @@ def main():
             continue
 
         summary[gauge_id] = record
-        write_json(summary_path, summary)
+        write_summary(summary_path, summary)
         poor_fit_count += is_poor_fit(record)
 
-        if record["years_mean_above_max_obs"]:
+        if record["years_rejected"]:
             append_to_report(
                 report_path,
                 solute,
-                f"Station {gauge_id} (Warning): annual mean ConcKalman >= "
-                f"max observed Conc in years {record['years_mean_above_max_obs']}",
+                f"Station {gauge_id} (Warning): annual mean ConcKalman >= max observed "
+                f"Conc, no annual load in years {record['years_rejected']}",
             )
 
     elapsed_time = time.perf_counter() - start_time
@@ -436,7 +471,7 @@ def main():
         f"{'-' * 60}\n"
         f"{'Total stations (CSV files)':<50}: {total_stations}\n"
         f"{'Discarded due to errors':<50}: {discarded_count}\n"
-        f"{'Poor fit (|bias| > 10% or ratio outside 0.5-1.5)':<50}: {poor_fit_count}\n"
+        f"{'Poor fit (|flux bias| > 10%)':<50}: {poor_fit_count}\n"
         f"{'Valid / Reliable stations':<50}: {valid_count}\n"
         f"{'Total fitting time':<50}: {int(elapsed_time)} s\n"
         f"{'-' * 60}\n"
