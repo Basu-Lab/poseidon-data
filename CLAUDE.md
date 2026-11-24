@@ -1,6 +1,6 @@
 # poseidon-data
 
-*Last modified: 2026-11-20*
+*Last modified: 2026-11-24*
 
 Pipeline that downloads Canadian water-quality (WQ) observations of nitrogen and phosphorus species from the
 DataStream API, cleans and merges them into daily concentration series, co-locates WQ stations with HYDAT
@@ -42,8 +42,8 @@ Steps run in order, as separate CLI scripts. Only steps 1–3 are registered ent
 | 5b | `river_co-location.py <gis_dir>` | WQ stations + HYDAT + GEOGLOWS/HydroRIVERS | `gis/colocation-map_river.json` |
 | 6 | `build_geojson_from_map.py <map.json>` | a co-location map (basin, stream or harmonized) | `colocated-stations_wq-q.geojson` next to the map |
 | 7 | `create_timeseries.py <daily-concentration_X.json> -m <map> -q <q.nc>` | merged JSON + map + xarray Q (`q_cms`, `gauge_id`) | `timeseries/<solute>/<wq_id>.csv` (`Date,Q,Conc,Uncen`) |
-| 8 | `run_wrtds.py <timeseries/<solute>> [-w N]` | station CSVs (or one `<id>.csv`: always re-fitted, overwrites its record); `-w` fits stations in parallel | `results/<solute>/<id>.csv`, `results/summary_<solute>.{json,csv}` (CSV without `annual_load_kg`), `results/report.txt` |
-| 9 | `build_production.py <run_dir> [-o OUT] [--overwrite]` | `results/`, `merged/`, `filtered/`, metadata in `raw_compiled/`/`raw/`/`preprocessed/` | `production/`: `results/` without `years_rejected`, `monthly_loads.csv` (accepted stations, `days_missing`), `observations.csv`, `sources.csv` |
+| 8 | `run_wrtds.py <timeseries/<solute>> [-w N]` | station CSVs (or one `<id>.csv`: always re-fitted, overwrites its record); `-w` fits stations in parallel | `results/<solute>/<id>.csv`, `results/summary_<solute>.{json,csv}` (CSV without the `annual_*` fields), `results/report.txt` |
+| 9 | `build_production.py <run_dir> [-o OUT] [--overwrite]` | `results/`, `merged/`, `filtered/`, metadata in `raw_compiled/`/`raw/`/`preprocessed/` | `production/`: `results/` of accepted stations with annual loads only, without `years_rejected`, `monthly_loads.csv` (`days_missing`, `flow_missing_frac`), `observations.csv`, `sources.csv` |
 
 The basin and stream maps are harmonized into a final map outside these scripts (notebooks); step 6 builds the
 GeoJSON for any map. Most scripts derive their output location from the input path, so the `data/<date>/`
@@ -67,18 +67,28 @@ GeoJSON for any map. Most scripts derive their output location from the input pa
   longitude, crs, species, data_obs_median, data_obs: {YYYY-MM-DD: {val, remark}}}}`. `crs` is one of
   `UNKWN` (treated as WGS84), `WGS84`, `NAD27` (EPSG:4267), `NAD83` (EPSG:4269).
 - **WRTDS**: windows 7 yr / 2 lnQ / 0.5 season, WRTDS-K `rho=0.9`. A fit is `rejected` only when |flux bias| > 10%
-  (`status_note` gives the reason); `d_ratio` (SD ratio) is a metric only. `years_rejected` (comma-separated) lists
+  (`status_note` gives the reason); `d_ratio` (SD ratio) is a metric only. A fit with no predictions at the
+  observation dates (flux bias undefined, typical of sparse stations where every grid node is NaN) is discarded as an
+  error and its stale record/CSV removed. `years_record` (and the trimmed daily output) spans the years of the WQ
+  samples with concurrent Q. `years_rejected` (comma-separated) lists
   years whose mean ConcKalman >= max observed Conc; they get no `annual_load_kg`. `years_incomplete` (`year:days_missing`,
   e.g. `"1980:127,1983:45"`) only flags years without a load prediction for every day (partial first/last years,
-  Q gaps, seasonal gauges); their loads are kept (`monthly_loads.csv` has a per-month `days_missing`). `num_obs`/`num_uncen` count the
-  WQ samples with concurrent Q used in the fit. Loads in kg/day (`Q [m³/s] · C [mg/L] · 86.4`). Results are cached
-  per station and reused on re-runs (records without `years_incomplete` are re-fitted). Parallel workers only fit and return records; the main
+  Q gaps, seasonal gauges; years inside a Q gap have no daily rows and count as fully missing); their loads are kept (`monthly_loads.csv` has a per-month `days_missing`). Days with Q but no prediction
+  (NaN grid nodes, often at extreme flows) are not extrapolated, so the summed load misses them and can be strongly
+  underestimated (e.g. total-phosphorus `844021`, 2017: only Q = 0 days predicted, load 0 kg); production flags this with
+  `flow_missing_frac`. Years with
+  no prediction at all get no `annual_load_kg` (never 0). `num_obs`/`num_uncen` count the
+  WQ samples with concurrent Q used in the fit; `median_obs_per_year` uses all samples. Loads in kg/day (`Q [m³/s] · C [mg/L] · 86.4`). Results are cached
+  per station and reused on re-runs (records without `years_incomplete` or with a null `d_fluxbias` are re-fitted). Parallel workers only fit and return records; the main
   process writes the summary (sorted by ID) and report. `--no-expansion` keeps the
   windows fixed instead of expanding them at sparse grid nodes (those nodes are NaN) and writes to
   `results_no-expansion/` so the cached default results are not reused.
 - **Production** (`build_production.py`): `observations.csv` takes values/censoring from `merged/` and the number
   of samples, detection limit, `combination_method` and DOIs per day from `filtered/` (mirrors
   `merge.combine_solutes`, so keep both in sync). `sources.csv` lists only DOIs that contribute to it.
+  `flow_missing_frac` (share of the flow volume, over days with Q, without a load prediction; 0 when there is no flow)
+  is written per month to `monthly_loads.csv` and per year to the summary JSON (`annual_flow_missing_frac`, same
+  years as `annual_load_kg`). `run_wrtds.write_summary` leaves every `annual_*` field out of the summary CSV.
 
 ## Spatial / co-location conventions
 

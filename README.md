@@ -59,7 +59,7 @@ Steps are standalone CLI scripts, run in order. Steps 1–3 are installed as com
 | 6 | `build_geojson_from_map.py <map.json>` | `colocated-stations_wq-q.geojson` next to the map |
 | 7 | `create_timeseries.py <daily-concentration_X.json> -m <map> -q <q.nc>` | `timeseries/<species>/<wq_id>.csv` |
 | 8 | `run_wrtds.py <timeseries/<species>>` | `results/<species>/<wq_id>.csv`, `results/summary_<species>.{json,csv}` |
-| 9 | `build_production.py <run_dir>` | `production/`: results without rejected years, `monthly_loads.csv`, `observations.csv`, `sources.csv` |
+| 9 | `build_production.py <run_dir>` | `production/`: accepted stations without rejected years, `monthly_loads.csv` (with `days_missing` and `flow_missing_frac`), `observations.csv`, `sources.csv` |
 
 The basin (5a) and river (5b) maps are harmonized into `gis/colocation-map_final.json` in
 `notebooks/compare_colocation.ipynb`; steps 7 and 8 use that final map. Outputs are written relative to the input path, so all steps of a run share one folder:
@@ -84,8 +84,12 @@ data/consolidated/<date>/
   |flux bias| > 10% are rejected (the SD ratio is reported as a metric only). Years where the annual mean WRTDS-K
   concentration reaches the maximum observed concentration are listed in `years_rejected` and get no load; years
   without a load prediction for every day are kept but flagged in `years_incomplete` with their number of missing
-  days. Step 9
-  removes them from the published series.
+  days. Step 9 removes the rejected years from the published series.
+- **Incomplete loads** (step 9): WRTDS gives no prediction where a grid node has too few samples even after the
+  windows expand (often at extreme flows), and these days are not extrapolated. Monthly and annual loads only sum
+  the predicted days, so they can be strongly underestimated when the unpredicted days carry much of the flow.
+  `flow_missing_frac` (in `monthly_loads.csv`, and per year as `annual_flow_missing_frac` in the summary JSON) is
+  the share of the flow volume on days without a prediction; filter on it (e.g. <= 0.1) before using the loads.
 
 ## Repository contents
 
