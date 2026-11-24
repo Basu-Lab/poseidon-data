@@ -16,10 +16,13 @@ in one place.
 Stations with cached results are skipped when a directory is passed. A single station CSV
 is always re-fitted, and its record in summary_<solute>.json and results CSV are overwritten.
 
-A fit is rejected when |flux bias| > 10%; the SD ratio (d_ratio) is reported as a metric only.
-Years without a load prediction for every day (e.g. partial first/last years or gaps in Q) are
-flagged in `years_incomplete` as `year:days_missing` pairs (e.g. "1980:127,1983:45"); their annual
-load only covers the predicted days. Years where the
+A station is discarded (error) when the fit has no predictions at the observation dates, so
+the flux bias is undefined; its stale results, if any, are removed. A fit is rejected when
+|flux bias| > 10%; the SD ratio (d_ratio) is reported as a metric only. `years_record` spans
+the years of the WQ samples with concurrent Q. Years without a load prediction for every day
+(e.g. partial first/last years or gaps in Q) are flagged in `years_incomplete` as
+`year:days_missing` pairs (e.g. "1980:127,1983:45"); their annual load only covers the
+predicted days, and years without any prediction get no annual load. Years where the
 annual mean ConcKalman >= the maximum observed Conc are listed in `years_rejected` and get no
 annual load. The summary is written as JSON and, without the
 annual loads, as summary_<solute>.csv.
@@ -111,16 +114,15 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def write_summary(json_path: Path, summary: dict) -> None:
-    """Writes the summary JSON and the same records, without annual loads, as CSV.
+    """Writes the summary JSON and the same records, without the per-year `annual_*` fields, as CSV.
 
     Records are sorted by station ID, so the output does not depend on the order in
     which parallel fits finish.
     """
     summary = dict(sorted(summary.items()))
     write_json(json_path, summary)
-    df = pd.DataFrame.from_dict(summary, orient="index").drop(
-        columns="annual_load_kg", errors="ignore"
-    )
+    df = pd.DataFrame.from_dict(summary, orient="index")
+    df = df.drop(columns=[c for c in df.columns if c.startswith("annual_")])
     df.to_csv(json_path.with_suffix(".csv"), index=False)
 
 
@@ -259,9 +261,19 @@ def fit_status(metrics: dict) -> tuple[str, str]:
     )
 
 
-def years_incomplete(df_daily: pd.DataFrame) -> str:
-    """Comma-separated `year:days_missing` for years without a load prediction for every day."""
-    num_days = df_daily["Load"].notna().groupby(df_daily.index.year).sum()
+def years_incomplete(df_daily: pd.DataFrame, min_year: int, max_year: int) -> str:
+    """Comma-separated `year:days_missing` for years without a load prediction for every day.
+
+    Covers every year from `min_year` to `max_year`: days without Q have no row in `df_daily`,
+    so years inside a Q gap are absent from it and count as fully missing.
+    """
+    num_days = (
+        df_daily["Load"]
+        .notna()
+        .groupby(df_daily.index.year)
+        .sum()
+        .reindex(range(min_year, max_year + 1), fill_value=0)
+    )
     days_missing = [(366 if calendar.isleap(y) else 365) - n for y, n in num_days.items()]
     return ",".join(f"{y}:{d}" for y, d in zip(num_days.index, days_missing) if d > 0)
 
@@ -294,22 +306,25 @@ def process_station(
     # 2. Fit models
     df_daily = fit_models(df_wq, df_q, allow_expansion)
 
-    # 3. Trim to full calendar years of the sampling record
-    years = conc_raw.index.year
-    min_year, max_year = int(years.min()), int(years.max())
+    # 3. Trim to full calendar years of the samples with concurrent Q
+    min_year, max_year = int(df_wq.index.year.min()), int(df_wq.index.year.max())
     df_daily = df_daily.loc[f"{min_year}-01-01" : f"{max_year}-12-31"].copy()
 
-    # 4. Daily and annual loads (no annual load for rejected years)
+    # 4. Daily and annual loads (no annual load for rejected years or years without loads)
     df_daily["Load"] = df_daily["Q"] * df_daily["ConcKalman"] * SECONDS_PER_DAY_KG_CONV
-    annual_loads = df_daily["Load"].resample("YE").sum()
+    annual_loads = df_daily["Load"].resample("YE").sum(min_count=1).dropna()
     rejected_years = years_above_max_obs(df_daily)
     annual_loads = annual_loads[~annual_loads.index.year.isin(rejected_years)]
 
-    df_daily.to_csv(out_csv_path, date_format="%Y-%m-%d")
-
-    # 5. Diagnostics & Status Check
+    # 5. Diagnostics & Status Check (a fit without predictions cannot be evaluated)
     metrics = calculate_diagnostics(df_wq, df_daily)
+    if metrics["d_fluxbias"] is None:
+        raise ValueError(
+            "no WRTDS predictions at the observation dates (flux bias undefined)"
+        )
     status, status_note = fit_status(metrics)
+
+    df_daily.to_csv(out_csv_path, date_format="%Y-%m-%d")
 
     return {
         "location_id": st_meta.get("location_id", file_path.stem),
@@ -319,13 +334,13 @@ def process_station(
         "crs": st_meta.get("crs"),
         "Q_station_id": q_station_id,
         "years_record": f"{min_year}-{max_year}",
-        "median_obs_per_year": float(conc_raw.groupby(years).count().median()),
+        "median_obs_per_year": float(conc_raw.groupby(conc_raw.index.year).count().median()),
         "num_obs": len(df_wq),
         "num_uncen": int(df_wq["Uncen"].sum()),
         **metrics,
         "status": status,
         "status_note": status_note,
-        "years_incomplete": years_incomplete(df_daily),
+        "years_incomplete": years_incomplete(df_daily, min_year, max_year),
         "years_rejected": ",".join(str(y) for y in rejected_years),
         "annual_load_kg": {
             str(ts.year): round(val, 3) for ts, val in annual_loads.items()
@@ -471,6 +486,7 @@ def main():
             and out_csv_path.exists()
             and out_csv_path.stat().st_size > 0
             and "years_incomplete" in summary.get(gauge_id, {})
+            and summary[gauge_id].get("d_fluxbias") is not None
         )
         if is_cached:
             poor_fit_count += is_poor_fit(summary[gauge_id])
@@ -501,6 +517,10 @@ def main():
             append_to_report(report_path, solute, error)
             if single_station:
                 print(f"{error}\nExisting results for {gauge_id} (if any) were kept.")
+            elif summary.pop(gauge_id, None) is not None:
+                # Drop stale results of a station that now fails
+                (out_solute_dir / f"{gauge_id}.csv").unlink(missing_ok=True)
+                write_summary(summary_path, summary)
             continue
 
         summary[gauge_id] = record
