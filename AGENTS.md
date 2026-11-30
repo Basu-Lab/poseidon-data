@@ -1,7 +1,5 @@
 # poseidon-data
 
-*Last modified: 2026-11-24*
-
 Pipeline that downloads Canadian water-quality (WQ) observations of nitrogen and phosphorus species from the
 DataStream API, cleans and merges them into daily concentration series, co-locates WQ stations with HYDAT
 streamflow (Q) gauges, and runs WRTDS / WRTDS-K to estimate daily and annual loads.
