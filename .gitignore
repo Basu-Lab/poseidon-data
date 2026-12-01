@@ -2,6 +2,7 @@
 data/
 notebooks/
 notes/
+slurm/
 
 # Secrets
 .env
