@@ -3,9 +3,8 @@ Benchmark WRTDS and WRTDS-K in Python (`wrtds-py`) against the USGS R package (`
 
 Mirrors `run_wrtds.py`: loads station time series from `timeseries/<solute>/`, fits both
 `wrtds-py` (`WRTDS` + `WRTDSK`) and R `EGRET` (`modelEstimation` + `WRTDSKalman`) with
-identical window/censoring settings, and compares surface predictions (`ConcHat` vs
-`eList$Daily$ConcDay`) and Kalman predictions (`ConcKalman` vs `eList$Daily$GenConc`)
-on sample dates and across the full daily record.
+identical window/censoring settings, and compares log-space R^2 on concentration and flux
+for base WRTDS (`yHat`) and WRTDS-K (`ln(ConcKalman)` / `ln(GenConc)`) on sample dates.
 
 Only summary statistics and timing are saved (no per-station prediction CSVs):
 `benchmark_<solute>.json`, `benchmark_<solute>.csv`, and `report.txt`.
@@ -46,6 +45,8 @@ from wrtds_py import WRTDSK
 
 from poseidon_data.run_wrtds import (
     MIN_OBSERVATIONS,
+    _r2,
+    _round,
     build_wrtds,
     load_station,
     read_json,
@@ -147,7 +148,8 @@ t3 <- proc.time()[["elapsed"]]
 
 daily_out <- data.frame(
   Date         = format(eList$Daily$Date, "%Y-%m-%d"),
-  ConcHat_r    = eList$Daily$ConcDay,
+  LogQ_r       = eList$Daily$LogQ,
+  yHat_r       = eList$Daily$yHat,
   ConcKalman_r = eList$Daily$GenConc,
   stringsAsFactors = FALSE
 )
@@ -209,7 +211,7 @@ def fit_python(
         t0 = time.perf_counter()
         model = build_wrtds(allow_expansion=True)
         model.fit(df_wq, df_q, verbose=False)
-        df_base = model.predict(df_q)
+        model.predict(df_q)
         t_base = time.perf_counter() - t0
 
         t1 = time.perf_counter()
@@ -224,10 +226,11 @@ def fit_python(
 
     daily_out = pd.DataFrame(
         {
-            "ConcHat_py": df_base["ConcHat"],
+            "LogQ_py": df_kalman["LogQ"],
+            "yHat_py": df_kalman["yHat"],
             "ConcKalman_py": df_kalman["ConcKalman"],
         },
-        index=df_base.index,
+        index=df_kalman.index,
     )
     return daily_out, t_base, t_kalman
 
@@ -306,163 +309,71 @@ def fit_egret_r(
 # =============================================================================
 
 
-def _round(value: float | None, digits: int = 4) -> float | None:
-    if value is None or not np.isfinite(value):
-        return None
-    return round(float(value), digits)
-
-
-def _rmse_r2(ref: np.ndarray, sim: np.ndarray) -> tuple[float | None, float | None]:
-    if len(ref) < 2:
-        return None, None
-    res = ref - sim
-    rmse = float(np.sqrt(np.mean(res**2)))
-    ss_tot = float(np.sum((ref - np.mean(ref)) ** 2))
-    r2 = 1.0 - float(np.sum(res**2)) / ss_tot if ss_tot > 0 else None
-    return rmse, r2
-
-
-def _corr(a: np.ndarray, b: np.ndarray) -> float | None:
-    if len(a) < 2 or np.std(a) == 0 or np.std(b) == 0:
-        return None
-    return float(np.corrcoef(a, b)[0, 1])
-
-
-def _flux_bias(obs: np.ndarray, sim: np.ndarray, q: np.ndarray) -> float | None:
-    load_sim = float(np.sum(sim * q))
-    if load_sim == 0:
-        return None
-    load_obs = float(np.sum(obs * q))
-    return (load_sim - load_obs) / load_sim * 100.0
-
-
-def _std_ratio(obs: pd.Series, daily: pd.Series) -> float | None:
-    obs_clean = obs.dropna()
-    daily_clean = daily.replace([np.inf, -np.inf], np.nan).dropna()
-    if len(obs_clean) < 2 or len(daily_clean) < 2:
-        return None
-    std_daily = float(np.std(daily_clean, ddof=1))
-    if std_daily == 0:
-        return None
-    return float(np.std(obs_clean, ddof=1)) / std_daily
-
-
-def _rel_mae_pct(ref: np.ndarray, sim: np.ndarray) -> float | None:
-    mean_ref = float(np.mean(ref))
-    if len(ref) == 0 or mean_ref == 0:
-        return None
-    return float(np.mean(np.abs(sim - ref)) / mean_ref * 100.0)
-
-
-def _flux_diff_pct(ref: np.ndarray, sim: np.ndarray, q: np.ndarray) -> float | None:
-    ref_flux = float(np.sum(ref * q))
-    if ref_flux == 0:
-        return None
-    sim_flux = float(np.sum(sim * q))
-    return (sim_flux / ref_flux - 1.0) * 100.0
-
-
 def _diff(a: float | None, b: float | None) -> float | None:
     return (a - b) if (a is not None and b is not None) else None
 
 
 def compute_comparison_metrics(
     df_wq: pd.DataFrame,
-    df_q: pd.DataFrame,
     daily_py: pd.DataFrame,
     daily_r: pd.DataFrame,
 ) -> dict:
-    """Compares wrtds-py vs EGRET daily surface (ConcHat/ConcDay) and Kalman (ConcKalman/GenConc)."""
-    daily = (
-        df_q[["Q"]]
-        .join([daily_py, daily_r])
-        .replace([np.inf, -np.inf], np.nan)
-    )
+    """Compares wrtds-py vs EGRET log-space R^2 on concentration and flux (sample dates)."""
     sample = (
-        df_wq[["Conc", "Q"]]
+        df_wq[["Conc"]]
         .join([daily_py, daily_r])
         .replace([np.inf, -np.inf], np.nan)
     )
 
-    # --- Base WRTDS on sample dates ---
-    base_samp = sample[["Conc", "Q", "ConcHat_py", "ConcHat_r"]].dropna()
-    obs_b = base_samp["Conc"].to_numpy(dtype=float)
-    q_b = base_samp["Q"].to_numpy(dtype=float)
-    py_b = base_samp["ConcHat_py"].to_numpy(dtype=float)
-    r_b = base_samp["ConcHat_r"].to_numpy(dtype=float)
+    # --- Base WRTDS (log-space using yHat) ---
+    base = sample[["Conc", "LogQ_py", "LogQ_r", "yHat_py", "yHat_r"]].dropna()
+    base = base[base["Conc"] > 0]
+    if len(base) >= 2:
+        ln_c = np.log(base["Conc"].to_numpy(dtype=float))
+        log_q_py = base["LogQ_py"].to_numpy(dtype=float)
+        log_q_r = base["LogQ_r"].to_numpy(dtype=float)
+        yhat_py = base["yHat_py"].to_numpy(dtype=float)
+        yhat_r = base["yHat_r"].to_numpy(dtype=float)
 
-    rmse_base_py, r2_base_py = _rmse_r2(obs_b, py_b)
-    rmse_base_r, r2_base_r = _rmse_r2(obs_b, r_b)
-    fb_py = _flux_bias(obs_b, py_b, q_b)
-    fb_r = _flux_bias(obs_b, r_b, q_b)
-    _, r2_py_vs_r_base_samp = _rmse_r2(r_b, py_b)
-    corr_py_vs_r_base_samp = _corr(r_b, py_b)
+        r2_conc_base_py = _r2(ln_c, yhat_py)
+        r2_conc_base_r = _r2(ln_c, yhat_r)
+        r2_flux_base_py = _r2(ln_c + log_q_py, yhat_py + log_q_py)
+        r2_flux_base_r = _r2(ln_c + log_q_r, yhat_r + log_q_r)
+    else:
+        r2_conc_base_py = r2_conc_base_r = None
+        r2_flux_base_py = r2_flux_base_r = None
 
-    # --- Base WRTDS on full daily series ---
-    base_day = daily[["Q", "ConcHat_py", "ConcHat_r"]].dropna()
-    q_bd = base_day["Q"].to_numpy(dtype=float)
-    py_bd = base_day["ConcHat_py"].to_numpy(dtype=float)
-    r_bd = base_day["ConcHat_r"].to_numpy(dtype=float)
-    _, r2_py_vs_r_base_day = _rmse_r2(r_bd, py_bd)
-    corr_py_vs_r_base_day = _corr(r_bd, py_bd)
+    # --- WRTDS-K (log-space using ln(ConcKalman) / ln(GenConc)) ---
+    kal = sample[["Conc", "LogQ_py", "LogQ_r", "ConcKalman_py", "ConcKalman_r"]].dropna()
+    kal = kal[(kal["Conc"] > 0) & (kal["ConcKalman_py"] > 0) & (kal["ConcKalman_r"] > 0)]
+    if len(kal) >= 2:
+        ln_c_k = np.log(kal["Conc"].to_numpy(dtype=float))
+        log_q_py_k = kal["LogQ_py"].to_numpy(dtype=float)
+        log_q_r_k = kal["LogQ_r"].to_numpy(dtype=float)
+        ln_kal_py = np.log(kal["ConcKalman_py"].to_numpy(dtype=float))
+        ln_kal_r = np.log(kal["ConcKalman_r"].to_numpy(dtype=float))
 
-    # --- WRTDS-K on sample dates ---
-    kal_samp = sample[["Conc", "ConcKalman_py", "ConcKalman_r"]].dropna()
-    obs_k = kal_samp["Conc"].to_numpy(dtype=float)
-    py_k = kal_samp["ConcKalman_py"].to_numpy(dtype=float)
-    r_k = kal_samp["ConcKalman_r"].to_numpy(dtype=float)
-
-    rmse_kal_py, r2_kal_py = _rmse_r2(obs_k, py_k)
-    rmse_kal_r, r2_kal_r = _rmse_r2(obs_k, r_k)
-    _, r2_py_vs_r_kal_samp = _rmse_r2(r_k, py_k)
-    corr_py_vs_r_kal_samp = _corr(r_k, py_k)
-
-    # --- WRTDS-K on full daily series ---
-    kal_day = daily[["Q", "ConcKalman_py", "ConcKalman_r"]].dropna()
-    q_kd = kal_day["Q"].to_numpy(dtype=float)
-    py_kd = kal_day["ConcKalman_py"].to_numpy(dtype=float)
-    r_kd = kal_day["ConcKalman_r"].to_numpy(dtype=float)
-    _, r2_py_vs_r_kal_day = _rmse_r2(r_kd, py_kd)
-    corr_py_vs_r_kal_day = _corr(r_kd, py_kd)
+        r2_conc_kalman_py = _r2(ln_c_k, ln_kal_py)
+        r2_conc_kalman_r = _r2(ln_c_k, ln_kal_r)
+        r2_flux_kalman_py = _r2(ln_c_k + log_q_py_k, ln_kal_py + log_q_py_k)
+        r2_flux_kalman_r = _r2(ln_c_k + log_q_r_k, ln_kal_r + log_q_r_k)
+    else:
+        r2_conc_kalman_py = r2_conc_kalman_r = None
+        r2_flux_kalman_py = r2_flux_kalman_r = None
 
     return {
-        "n_base_sample_compared": len(base_samp),
-        "n_py_sample_na": int(sample["ConcHat_py"].isna().sum()),
-        "n_r_sample_na": int(sample["ConcHat_r"].isna().sum()),
-        "n_base_daily_compared": len(base_day),
-        "n_kalman_sample_compared": len(kal_samp),
-        "n_kalman_daily_compared": len(kal_day),
-        # Base WRTDS (ConcHat vs Daily$ConcDay)
-        "r2_obs_base_py": _round(r2_base_py),
-        "r2_obs_base_r": _round(r2_base_r),
-        "r2_obs_base_diff": _round(_diff(r2_base_py, r2_base_r)),
-        "rmse_obs_base_py": _round(rmse_base_py),
-        "rmse_obs_base_r": _round(rmse_base_r),
-        "d_fluxbias_py": _round(fb_py),
-        "d_fluxbias_r": _round(fb_r),
-        "d_fluxbias_diff": _round(_diff(fb_py, fb_r)),
-        "d_ratio_base_py": _round(_std_ratio(df_wq["Conc"], daily["ConcHat_py"])),
-        "d_ratio_base_r": _round(_std_ratio(df_wq["Conc"], daily["ConcHat_r"])),
-        "r2_py_vs_r_base_sample": _round(r2_py_vs_r_base_samp),
-        "corr_py_vs_r_base_sample": _round(corr_py_vs_r_base_samp),
-        "r2_py_vs_r_base_daily": _round(r2_py_vs_r_base_day),
-        "corr_py_vs_r_base_daily": _round(corr_py_vs_r_base_day),
-        "rel_mae_base_daily_pct": _round(_rel_mae_pct(r_bd, py_bd)),
-        "flux_diff_base_daily_pct": _round(_flux_diff_pct(r_bd, py_bd, q_bd)),
-        # WRTDS-K (ConcKalman vs Daily$GenConc)
-        "r2_obs_kalman_py": _round(r2_kal_py),
-        "r2_obs_kalman_r": _round(r2_kal_r),
-        "r2_obs_kalman_diff": _round(_diff(r2_kal_py, r2_kal_r)),
-        "rmse_obs_kalman_py": _round(rmse_kal_py),
-        "rmse_obs_kalman_r": _round(rmse_kal_r),
-        "d_ratio_kalman_py": _round(_std_ratio(df_wq["Conc"], daily["ConcKalman_py"])),
-        "d_ratio_kalman_r": _round(_std_ratio(df_wq["Conc"], daily["ConcKalman_r"])),
-        "r2_py_vs_r_kalman_sample": _round(r2_py_vs_r_kal_samp),
-        "corr_py_vs_r_kalman_sample": _round(corr_py_vs_r_kal_samp),
-        "r2_py_vs_r_kalman_daily": _round(r2_py_vs_r_kal_day),
-        "corr_py_vs_r_kalman_daily": _round(corr_py_vs_r_kal_day),
-        "rel_mae_kalman_daily_pct": _round(_rel_mae_pct(r_kd, py_kd)),
-        "flux_diff_kalman_daily_pct": _round(_flux_diff_pct(r_kd, py_kd, q_kd)),
+        "r2_conc_base_py": _round(r2_conc_base_py),
+        "r2_conc_base_r": _round(r2_conc_base_r),
+        "r2_conc_base_diff": _round(_diff(r2_conc_base_py, r2_conc_base_r)),
+        "r2_flux_base_py": _round(r2_flux_base_py),
+        "r2_flux_base_r": _round(r2_flux_base_r),
+        "r2_flux_base_diff": _round(_diff(r2_flux_base_py, r2_flux_base_r)),
+        "r2_conc_kalman_py": _round(r2_conc_kalman_py),
+        "r2_conc_kalman_r": _round(r2_conc_kalman_r),
+        "r2_conc_kalman_diff": _round(_diff(r2_conc_kalman_py, r2_conc_kalman_r)),
+        "r2_flux_kalman_py": _round(r2_flux_kalman_py),
+        "r2_flux_kalman_r": _round(r2_flux_kalman_r),
+        "r2_flux_kalman_diff": _round(_diff(r2_flux_kalman_py, r2_flux_kalman_r)),
     }
 
 
@@ -485,7 +396,7 @@ def process_station(file_path: Path, solute: str) -> dict:
     )
 
     # 3. Compute comparison metrics
-    metrics = compute_comparison_metrics(df_wq, df_q, daily_py, daily_r)
+    metrics = compute_comparison_metrics(df_wq, daily_py, daily_r)
 
     num_obs = len(df_wq)
     num_uncen = int(df_wq["Uncen"].sum())
@@ -565,20 +476,19 @@ def format_summary_report(
         lines.extend(
             [
                 "-" * 70,
-                f"{'Base R^2 vs obs (Python)':<42}: {_stat('r2_obs_base_py')}",
-                f"{'Base R^2 vs obs (EGRET R)':<42}: {_stat('r2_obs_base_r')}",
-                f"{'Base R^2 diff (Py - R)':<42}: {_stat('r2_obs_base_diff', '+.4f')}",
-                f"{'Base R^2 (Py vs R, sample dates)':<42}: {_stat('r2_py_vs_r_base_sample')}",
-                f"{'Base R^2 (Py vs R, daily)':<42}: {_stat('r2_py_vs_r_base_daily')}",
-                f"{'Base flux diff (Py vs R, %)':<42}: {_stat('flux_diff_base_daily_pct', '+.2f')}",
+                f"{'Base conc R^2 (Python)':<42}: {_stat('r2_conc_base_py')}",
+                f"{'Base conc R^2 (EGRET R)':<42}: {_stat('r2_conc_base_r')}",
+                f"{'Base conc R^2 diff (Py - R)':<42}: {_stat('r2_conc_base_diff', '+.4f')}",
+                f"{'Base flux R^2 (Python)':<42}: {_stat('r2_flux_base_py')}",
+                f"{'Base flux R^2 (EGRET R)':<42}: {_stat('r2_flux_base_r')}",
+                f"{'Base flux R^2 diff (Py - R)':<42}: {_stat('r2_flux_base_diff', '+.4f')}",
                 "-" * 70,
-                f"{'Kalman R^2 vs obs (Python)':<42}: {_stat('r2_obs_kalman_py')}",
-                f"{'Kalman R^2 vs obs (EGRET R)':<42}: {_stat('r2_obs_kalman_r')}",
-                f"{'Kalman R^2 diff (Py - R)':<42}: {_stat('r2_obs_kalman_diff', '+.4f')}",
-                f"{'Kalman R^2 (Py vs R, sample dates)':<42}: {_stat('r2_py_vs_r_kalman_sample')}",
-                f"{'Kalman R^2 (Py vs R, daily)':<42}: {_stat('r2_py_vs_r_kalman_daily')}",
-                f"{'Kalman corr (Py vs R, daily)':<42}: {_stat('corr_py_vs_r_kalman_daily')}",
-                f"{'Kalman flux diff (Py vs R, %)':<42}: {_stat('flux_diff_kalman_daily_pct', '+.2f')}",
+                f"{'Kalman conc R^2 (Python)':<42}: {_stat('r2_conc_kalman_py')}",
+                f"{'Kalman conc R^2 (EGRET R)':<42}: {_stat('r2_conc_kalman_r')}",
+                f"{'Kalman conc R^2 diff (Py - R)':<42}: {_stat('r2_conc_kalman_diff', '+.4f')}",
+                f"{'Kalman flux R^2 (Python)':<42}: {_stat('r2_flux_kalman_py')}",
+                f"{'Kalman flux R^2 (EGRET R)':<42}: {_stat('r2_flux_kalman_r')}",
+                f"{'Kalman flux R^2 diff (Py - R)':<42}: {_stat('r2_flux_kalman_diff', '+.4f')}",
                 "-" * 70,
                 f"{'Fit time base (Python, s)':<42}: {_stat('time_py_base_s', '.2f')}",
                 f"{'Fit time base (EGRET R, s)':<42}: {_stat('time_r_base_s', '.2f')}",
@@ -688,7 +598,7 @@ def main():
     for file_path in files_ts:
         station_id = file_path.stem
         cached_rec = summary.get(station_id, {})
-        is_cached = not single_station and "r2_obs_base_r" in cached_rec
+        is_cached = not single_station and "r2_flux_base_r" in cached_rec
         if is_cached:
             continue
         tasks.append((file_path, solute))
