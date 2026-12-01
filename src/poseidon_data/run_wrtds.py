@@ -19,13 +19,15 @@ is always re-fitted, and its record in summary_<solute>.json and results CSV are
 A station is discarded (error) when the fit has no predictions at the observation dates, so
 the flux bias is undefined; its stale results, if any, are removed. A fit is rejected when
 |flux bias| > 10%; the SD ratio (d_ratio) is reported as a metric only. `years_record` spans
-the years of the WQ samples with concurrent Q. Years without a load prediction for every day
-(e.g. partial first/last years or gaps in Q) are flagged in `years_incomplete` as
-`year:days_missing` pairs (e.g. "1980:127,1983:45"); their annual load only covers the
-predicted days, and years without any prediction get no annual load. Years where the
-annual mean ConcKalman >= the maximum observed Conc are listed in `years_rejected` and get no
-annual load. The summary is written as JSON and, without the
-annual loads, as summary_<solute>.csv.
+the years of the WQ samples with concurrent Q. Years where the annual mean ConcKalman >= the
+maximum observed Conc are listed in `years_rejected` and get no monthly or annual load.
+Monthly loads are computed only for months with > 10 days of valid load predictions (and
+streamflow), scaled to the full month (`mean(Load) * days_in_month`). Annual loads are
+computed only for non-rejected years with > 9 valid months, scaled to 12 months
+(`mean(monthly_load) * 12`). Per-year missing-day counts are stored as dicts with the same
+year keys as `annual_load_kg`: `years_incomplete` (days without a load prediction, including
+days missing flow) and `annual_days_missing_flow` (days without streamflow). The summary is
+written as JSON and, without the per-year dicts, as summary_<solute>.csv.
 
 By default the WRTDS windows are expanded at grid nodes with too few observations. With
 --no-expansion they are kept fixed (such nodes are NaN) and the outputs are written to
@@ -59,12 +61,17 @@ warnings.filterwarnings("ignore", category=UserWarning, module="wrtds_py")
 
 SECONDS_PER_DAY_KG_CONV = 86.4  # (1000 L/m^3) * (1 kg / 10^6 mg) * 86400 s/day
 MIN_OBSERVATIONS = 30
+MIN_DAYS_PER_MONTH = 10  # strictly > 10 days with valid load prediction
+MIN_MONTHS_PER_YEAR = 9  # strictly > 9 valid months for an annual load
 
 RESULTS_DIR = "results"
 RESULTS_DIR_NO_EXPANSION = "results_no-expansion"
 
 # Poor-fit threshold
 MAX_ABS_FLUX_BIAS = 10.0  # percent
+
+# Per-year dict fields written to summary JSON only (dropped from summary CSV)
+SUMMARY_JSON_ONLY_FIELDS = {"years_incomplete"}
 
 OUTPUT_COLUMNS = [
     "DecYear",
@@ -114,7 +121,7 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def write_summary(json_path: Path, summary: dict) -> None:
-    """Writes the summary JSON and the same records, without the per-year `annual_*` fields, as CSV.
+    """Writes the summary JSON and the same records, without per-year dict fields, as CSV.
 
     Records are sorted by station ID, so the output does not depend on the order in
     which parallel fits finish.
@@ -122,7 +129,13 @@ def write_summary(json_path: Path, summary: dict) -> None:
     summary = dict(sorted(summary.items()))
     write_json(json_path, summary)
     df = pd.DataFrame.from_dict(summary, orient="index")
-    df = df.drop(columns=[c for c in df.columns if c.startswith("annual_")])
+    df = df.drop(
+        columns=[
+            c
+            for c in df.columns
+            if c.startswith("annual_") or c in SUMMARY_JSON_ONLY_FIELDS
+        ]
+    )
     df.to_csv(json_path.with_suffix(".csv"), index=False)
 
 
@@ -196,37 +209,51 @@ def fit_models(
 
 
 def _round(value: float | None, digits: int = 4) -> float | None:
-    return round(float(value), digits) if value is not None else None
+    if value is None or not np.isfinite(value):
+        return None
+    return round(float(value), digits)
 
 
-def _rmse_r2(obs: np.ndarray, sim: np.ndarray) -> tuple[float, float | None]:
-    res = obs - sim
-    rmse = np.sqrt(np.mean(res**2))
-    ss_tot = np.sum((obs - np.mean(obs)) ** 2)
-    r2 = 1.0 - np.sum(res**2) / ss_tot if ss_tot > 0 else None
-    return rmse, r2
+def _rmse(obs: np.ndarray, sim: np.ndarray) -> float:
+    return float(np.sqrt(np.mean((obs - sim) ** 2)))
+
+
+def _r2(obs: np.ndarray, sim: np.ndarray) -> float | None:
+    ss_tot = float(np.sum((obs - np.mean(obs)) ** 2))
+    if ss_tot <= 0:
+        return None
+    return float(1.0 - np.sum((obs - sim) ** 2) / ss_tot)
 
 
 def calculate_diagnostics(df_wq: pd.DataFrame, df_daily: pd.DataFrame) -> dict:
-    """Computes Flux Bias, SD Ratio, RMSE, and R2 against the WQ observations."""
-    merged = df_wq[["Conc", "Q"]].join(df_daily[["ConcHat", "ConcKalman"]]).dropna()
+    """Computes Flux Bias, SD Ratio, linear RMSE, and log-space R2 (conc & flux)."""
+    merged = (
+        df_wq[["Conc", "Q"]]
+        .join(df_daily[["LogQ", "yHat", "ConcHat", "ConcKalman"]])
+        .dropna()
+    )
     if len(merged) < 2:
         return dict.fromkeys(
             [
                 "d_fluxbias",
                 "d_ratio",
                 "rmse_base",
-                "r2_base",
+                "r2_conc_base",
+                "r2_flux_base",
                 "rmse_kalman",
-                "r2_kalman",
+                "r2_conc_kalman",
+                "r2_flux_kalman",
             ]
         )
 
     c_obs = merged["Conc"].to_numpy()
+    c_base = merged["ConcHat"].to_numpy()
+    c_kalman = merged["ConcKalman"].to_numpy()
+    q_obs = merged["Q"].to_numpy()
 
     # Flux bias of the base WRTDS model (percent)
-    load_sim = np.sum(merged["ConcHat"] * merged["Q"])
-    load_obs = np.sum(merged["Conc"] * merged["Q"])
+    load_sim = np.sum(c_base * q_obs)
+    load_obs = np.sum(c_obs * q_obs)
     d_fluxbias = (load_sim - load_obs) / load_sim * 100.0 if load_sim != 0 else None
 
     # Ratio of standard deviations: all observations vs. all daily WRTDS-K values
@@ -234,16 +261,41 @@ def calculate_diagnostics(df_wq: pd.DataFrame, df_daily: pd.DataFrame) -> dict:
     std_kalman = np.std(df_daily["ConcKalman"].dropna(), ddof=1)
     d_ratio = std_obs / std_kalman if std_kalman != 0 else None
 
-    rmse_base, r2_base = _rmse_r2(c_obs, merged["ConcHat"].to_numpy())
-    rmse_kalman, r2_kalman = _rmse_r2(c_obs, merged["ConcKalman"].to_numpy())
+    # Linear-space concentration RMSE (mg/L)
+    rmse_base = _rmse(c_obs, c_base)
+    rmse_kalman = _rmse(c_obs, c_kalman)
+
+    # Log-space R2 on concentration and flux (matching EGRET's convention:
+    # base WRTDS uses yHat; constant unit conversion factor cancels in log space)
+    log_q = merged["LogQ"].to_numpy()
+    y_hat = merged["yHat"].to_numpy()
+
+    r2_conc_base = r2_flux_base = None
+    pos_obs = c_obs > 0
+    if np.count_nonzero(pos_obs) >= 2:
+        ln_c_obs = np.log(c_obs[pos_obs])
+        ln_f_obs = ln_c_obs + log_q[pos_obs]
+        r2_conc_base = _r2(ln_c_obs, y_hat[pos_obs])
+        r2_flux_base = _r2(ln_f_obs, y_hat[pos_obs] + log_q[pos_obs])
+
+    r2_conc_kalman = r2_flux_kalman = None
+    pos_kal = pos_obs & (c_kalman > 0)
+    if np.count_nonzero(pos_kal) >= 2:
+        ln_c_obs_k = np.log(c_obs[pos_kal])
+        ln_f_obs_k = ln_c_obs_k + log_q[pos_kal]
+        ln_c_kalman = np.log(c_kalman[pos_kal])
+        r2_conc_kalman = _r2(ln_c_obs_k, ln_c_kalman)
+        r2_flux_kalman = _r2(ln_f_obs_k, ln_c_kalman + log_q[pos_kal])
 
     return {
         "d_fluxbias": _round(d_fluxbias),
         "d_ratio": _round(d_ratio),
         "rmse_base": _round(rmse_base),
-        "r2_base": _round(r2_base),
+        "r2_conc_base": _round(r2_conc_base),
+        "r2_flux_base": _round(r2_flux_base),
         "rmse_kalman": _round(rmse_kalman),
-        "r2_kalman": _round(r2_kalman),
+        "r2_conc_kalman": _round(r2_conc_kalman),
+        "r2_flux_kalman": _round(r2_flux_kalman),
     }
 
 
@@ -261,21 +313,79 @@ def fit_status(metrics: dict) -> tuple[str, str]:
     )
 
 
-def years_incomplete(df_daily: pd.DataFrame, min_year: int, max_year: int) -> str:
-    """Comma-separated `year:days_missing` for years without a load prediction for every day.
+def compute_monthly_loads(df_daily: pd.DataFrame) -> pd.DataFrame:
+    """Computes scaled monthly loads for months with > MIN_DAYS_PER_MONTH predictions.
 
-    Covers every year from `min_year` to `max_year`: days without Q have no row in `df_daily`,
-    so years inside a Q gap are absent from it and count as fully missing.
+    Returns a DataFrame with columns:
+    `year`, `month`, `load_kg`, `days_missing_pred`, `days_missing_flow`.
+    `days_missing_pred` counts all days in the month without a load prediction
+    (including days missing flow, so `days_missing_pred >= days_missing_flow`).
     """
-    num_days = (
-        df_daily["Load"]
-        .notna()
-        .groupby(df_daily.index.year)
-        .sum()
-        .reindex(range(min_year, max_year + 1), fill_value=0)
+    columns = ["year", "month", "load_kg", "days_missing_pred", "days_missing_flow"]
+    if df_daily.empty:
+        return pd.DataFrame(columns=columns)
+
+    by_month = [df_daily.index.year, df_daily.index.month]
+    monthly = pd.DataFrame(
+        {
+            "mean_load": df_daily["Load"].groupby(by_month).mean(),
+            "n_pred": df_daily["Load"].groupby(by_month).count(),
+            "n_flow": df_daily["Q"].groupby(by_month).count(),
+        }
     )
-    days_missing = [(366 if calendar.isleap(y) else 365) - n for y, n in num_days.items()]
-    return ",".join(f"{y}:{d}" for y, d in zip(num_days.index, days_missing) if d > 0)
+    monthly = monthly[monthly["n_pred"] > MIN_DAYS_PER_MONTH]
+    if monthly.empty:
+        return pd.DataFrame(columns=columns)
+
+    monthly = monthly.rename_axis(["year", "month"]).reset_index()
+    days_in_month = np.array(
+        [
+            calendar.monthrange(int(y), int(m))[1]
+            for y, m in zip(monthly["year"], monthly["month"])
+        ]
+    )
+    monthly["load_kg"] = (monthly["mean_load"] * days_in_month).round(3)
+    monthly["days_missing_pred"] = (days_in_month - monthly["n_pred"]).astype(int)
+    monthly["days_missing_flow"] = (days_in_month - monthly["n_flow"]).astype(int)
+    return monthly[columns]
+
+
+def compute_annual_loads(
+    df_daily: pd.DataFrame, rejected_years: list[int]
+) -> tuple[dict[str, float], dict[str, int], dict[str, int]]:
+    """Computes scaled annual loads and missing-day counts for non-rejected years with > 9 valid months.
+
+    Returns `(annual_load_kg, years_incomplete, annual_days_missing_flow)` with identical
+    string year keys. `years_incomplete` counts days in the calendar year without a load
+    prediction (including days missing flow), and `annual_days_missing_flow` counts days
+    without streamflow.
+    """
+    valid_daily = df_daily[~df_daily.index.year.isin(rejected_years)]
+    monthly = compute_monthly_loads(valid_daily)
+    if monthly.empty:
+        return {}, {}, {}
+
+    by_year = monthly.groupby("year")["load_kg"].agg(count="count", mean="mean")
+    by_year = by_year[by_year["count"] > MIN_MONTHS_PER_YEAR]
+    if by_year.empty:
+        return {}, {}, {}
+
+    n_pred_year = valid_daily["Load"].notna().groupby(valid_daily.index.year).sum()
+    n_flow_year = valid_daily["Q"].notna().groupby(valid_daily.index.year).sum()
+
+    annual_load_kg: dict[str, float] = {}
+    years_incomplete: dict[str, int] = {}
+    annual_days_missing_flow: dict[str, int] = {}
+
+    for year, row in by_year.iterrows():
+        y = int(year)
+        days_in_year = 366 if calendar.isleap(y) else 365
+        key = str(y)
+        annual_load_kg[key] = round(float(row["mean"]) * 12.0, 3)
+        years_incomplete[key] = int(days_in_year - n_pred_year.get(y, 0))
+        annual_days_missing_flow[key] = int(days_in_year - n_flow_year.get(y, 0))
+
+    return annual_load_kg, years_incomplete, annual_days_missing_flow
 
 
 def years_above_max_obs(df_daily: pd.DataFrame) -> list[int]:
@@ -310,11 +420,12 @@ def process_station(
     min_year, max_year = int(df_wq.index.year.min()), int(df_wq.index.year.max())
     df_daily = df_daily.loc[f"{min_year}-01-01" : f"{max_year}-12-31"].copy()
 
-    # 4. Daily and annual loads (no annual load for rejected years or years without loads)
+    # 4. Daily and annual loads (scaled from valid months; no load for rejected years or <= 9 months)
     df_daily["Load"] = df_daily["Q"] * df_daily["ConcKalman"] * SECONDS_PER_DAY_KG_CONV
-    annual_loads = df_daily["Load"].resample("YE").sum(min_count=1).dropna()
     rejected_years = years_above_max_obs(df_daily)
-    annual_loads = annual_loads[~annual_loads.index.year.isin(rejected_years)]
+    annual_load_kg, incomplete_years, annual_days_missing_flow = compute_annual_loads(
+        df_daily, rejected_years
+    )
 
     # 5. Diagnostics & Status Check (a fit without predictions cannot be evaluated)
     metrics = calculate_diagnostics(df_wq, df_daily)
@@ -340,11 +451,10 @@ def process_station(
         **metrics,
         "status": status,
         "status_note": status_note,
-        "years_incomplete": years_incomplete(df_daily, min_year, max_year),
         "years_rejected": ",".join(str(y) for y in rejected_years),
-        "annual_load_kg": {
-            str(ts.year): round(val, 3) for ts, val in annual_loads.items()
-        },
+        "annual_load_kg": annual_load_kg,
+        "years_incomplete": incomplete_years,
+        "annual_days_missing_flow": annual_days_missing_flow,
     }
 
 
@@ -485,7 +595,9 @@ def main():
             not single_station
             and out_csv_path.exists()
             and out_csv_path.stat().st_size > 0
-            and "years_incomplete" in summary.get(gauge_id, {})
+            and isinstance(summary.get(gauge_id, {}).get("years_incomplete"), dict)
+            and "annual_days_missing_flow" in summary.get(gauge_id, {})
+            and "r2_flux_base" in summary.get(gauge_id, {})
             and summary[gauge_id].get("d_fluxbias") is not None
         )
         if is_cached:

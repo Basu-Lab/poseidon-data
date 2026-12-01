@@ -1,20 +1,21 @@
 """
 Prepare the WRTDS results and the merged observations for publication.
 
-Copies the accepted stations of `results/` (summaries and daily results) to a separate production
-folder, dropping the rejected fits and the accepted fits without annual loads (every year in
-`years_rejected`), removing the years listed in `years_rejected` from each station's daily
-results, and compiles:
+Copies the accepted stations of `results/` (summaries and daily results) to a separate publication
+folder, dropping the rejected fits and the accepted fits without any valid monthly loads (every
+year rejected or no month with > 10 valid days), removing the years listed in `years_rejected`
+from each station's daily results, and compiles:
 
-- `monthly_loads.csv`: monthly loads of the accepted stations
-  (`station_id, nutrient, year, month, load_kg, days_missing, flow_missing_frac`), summed from the
-  daily WRTDS-K loads. `days_missing` counts the days of the month without a load prediction
-  (incomplete record). `flow_missing_frac` is the share of the month's flow volume (days with Q)
-  on days without a load prediction: days with Q but no prediction (NaN grid nodes, often at
-  extreme flows) are not covered by the summed load, which can then be strongly underestimated.
+- `results/monthly_loads.csv`: monthly loads of the accepted stations
+  (`station_id, nutrient, year, month, load_kg, days_missing_pred, days_missing_flow`), computed
+  from daily WRTDS-K loads for months with > 10 days of valid load predictions (and streamflow),
+  scaled to the full month (`mean(Load) * days_in_month`). `days_missing_pred` counts all days of
+  the month without a load prediction (including days missing flow, so
+  `days_missing_pred >= days_missing_flow`), and `days_missing_flow` counts days without streamflow.
 
-The summary JSON gets the same flag per year, `annual_flow_missing_frac` (`{year: frac}`, same
-years as `annual_load_kg`); like `annual_load_kg` it is left out of the summary CSV.
+The summary JSON carries the matching per-year dicts (`annual_load_kg`, `years_incomplete`, and
+`annual_days_missing_flow`, for non-rejected years with > 9 valid months, scaled to 12 months);
+these per-year dicts are left out of the summary CSV.
 - `observations.csv`: all merged daily observations (`station_id, date, nutrient, concentration_mg_L,
   censored, detection_limit_mg_L, num_samples, combination_method`). Values and censoring come from
   `merged/`; the number of samples, detection limit and source datasets of each day are taken from
@@ -33,15 +34,14 @@ Metadata:
 
 Usage
 -----
-    uv run python src/poseidon_data/build_production.py <path_to_project_dir> [-o OUT] [--overwrite]
+    uv run python src/poseidon_data/build_publication.py <path_to_project_dir> [-o OUT] [--overwrite]
 
 Example
 -------
-    uv run python src/poseidon_data/build_production.py data/consolidated/2026-11-10
+    uv run python src/poseidon_data/build_publication.py data/consolidated/2026-11-10
 """
 
 import argparse
-import calendar
 import json
 import shutil
 import sys
@@ -50,13 +50,12 @@ from pathlib import Path
 import pandas as pd
 from tqdm import tqdm
 
-from poseidon_data.run_wrtds import write_summary
+from poseidon_data.run_wrtds import compute_monthly_loads, write_summary
 from poseidon_data.utils.variables import SPECIES, VARIABLES
 
-PRODUCTION_DIR = "production"
+PUBLICATION_DIR = "publication"
 METADATA_DIRS = ["raw_compiled", "raw", "preprocessed"]
 METADATA_COLUMNS = ["DOI", "DatasetName", "Version"]
-FRAC_DECIMALS = 4
 
 NITRATE_VARIABLES = {
     "inorganic": "Inorganic nitrogen (nitrate and nitrite)",
@@ -85,18 +84,10 @@ def copy_results(results_dir: Path, out_dir: Path) -> list[pd.DataFrame]:
         solute = summary_path.stem.removeprefix("summary_")
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         accepted = {k: r for k, r in summary.items() if r["status"] == "accepted"}
-        # Accepted fits with every year in `years_rejected` have no usable loads
-        no_loads = [k for k, r in accepted.items() if not r["annual_load_kg"]]
-        for k in no_loads:
-            del accepted[k]
-        print(
-            f"{solute}: {len(accepted):,} of {len(summary):,} stations kept "
-            f"({len(summary) - len(accepted) - len(no_loads):,} rejected fits and "
-            f"{len(no_loads):,} accepted fits without annual loads dropped)"
-        )
         out_solute_dir = out_dir / solute
         out_solute_dir.mkdir(parents=True)
 
+        kept = {}
         for station_id, record in tqdm(
             accepted.items(), desc=f"Results {solute:<16}", unit="station", ascii=True
         ):
@@ -107,53 +98,28 @@ def copy_results(results_dir: Path, out_dir: Path) -> list[pd.DataFrame]:
             )
             rejected = [int(y) for y in record["years_rejected"].split(",") if y]
             df = df[~df.index.year.isin(rejected)]
+
+            loads = compute_monthly_loads(df)
+            # Drop accepted fits without any usable monthly loads (e.g. every year rejected)
+            if loads.empty:
+                continue
+
             df.to_csv(out_solute_dir / f"{station_id}.csv", date_format="%Y-%m-%d")
-
-            # Share of the flow volume on days without a load prediction (e.g. NaN grid
-            # nodes at extreme flows), which the summed loads do not cover
-            q_missing = df["Q"].where(df["Load"].isna(), 0.0)
-            annual_frac = flow_missing_frac(
-                q_missing.groupby(df.index.year).sum(),
-                df["Q"].groupby(df.index.year).sum(),
-            )
-            record["annual_flow_missing_frac"] = {
-                y: float(annual_frac[int(y)]) for y in record["annual_load_kg"]
-            }
-
-            by_month = [df.index.year, df.index.month]
-            loads = pd.DataFrame(
-                {
-                    "load_kg": df["Load"].groupby(by_month).sum(min_count=1),
-                    "days": df["Load"].groupby(by_month).count(),
-                    "q_missing": q_missing.groupby(by_month).sum(),
-                    "q_total": df["Q"].groupby(by_month).sum(),
-                }
-            )
-            loads = (
-                loads.dropna(subset="load_kg")
-                .rename_axis(["year", "month"])
-                .reset_index()
-            )
-            days_in_month = [
-                calendar.monthrange(y, m)[1]
-                for y, m in zip(loads["year"], loads["month"])
-            ]
-            loads["days_missing"] = days_in_month - loads.pop("days")
-            loads["flow_missing_frac"] = flow_missing_frac(
-                loads.pop("q_missing"), loads.pop("q_total")
-            )
             loads.insert(0, "nutrient", solute)
             loads.insert(0, "station_id", station_id)
             monthly.append(loads)
+            kept[station_id] = record
 
-        write_summary(out_dir / summary_path.name, accepted)
+        n_rejected = len(summary) - len(accepted)
+        n_no_loads = len(accepted) - len(kept)
+        n_monthly_only = sum(1 for r in kept.values() if not r["annual_load_kg"])
+        print(
+            f"{solute}: {len(kept):,} of {len(summary):,} stations kept "
+            f"({n_rejected:,} rejected fits and {n_no_loads:,} accepted fits without "
+            f"valid monthly loads dropped; {n_monthly_only:,} with monthly loads only)"
+        )
+        write_summary(out_dir / summary_path.name, kept)
     return monthly
-
-
-def flow_missing_frac(q_missing: pd.Series, q_total: pd.Series) -> pd.Series:
-    """Share of the flow volume without a load prediction (0 when there is no flow)."""
-    frac = (q_missing / q_total.where(q_total > 0)).fillna(0.0)
-    return frac.round(FRAC_DECIMALS)
 
 
 # =============================================================================
@@ -323,7 +289,7 @@ def main():
         "--output",
         type=Path,
         default=None,
-        help=f"Output folder (default: <project_dir>/{PRODUCTION_DIR}).",
+        help=f"Output folder (default: <project_dir>/{PUBLICATION_DIR}).",
     )
     parser.add_argument(
         "--overwrite",
@@ -338,7 +304,7 @@ def main():
         print(f"Error: '{results_dir}' is not a directory.")
         sys.exit(1)
 
-    out_dir: Path = args.output or project_dir / PRODUCTION_DIR
+    out_dir: Path = args.output or project_dir / PUBLICATION_DIR
     if out_dir.exists():
         if not args.overwrite:
             print(f"Error: '{out_dir}' already exists. Use --overwrite to replace it.")
@@ -347,13 +313,25 @@ def main():
     out_dir.mkdir(parents=True)
 
     # Step 1: results without rejected years, and monthly loads
-    monthly = copy_results(results_dir, out_dir / "results")
-    monthly_loads = pd.concat(monthly, ignore_index=True)
-    monthly_loads["load_kg"] = monthly_loads["load_kg"].round(3)
-    monthly_loads.to_csv(out_dir / "monthly_loads.csv", index=False)
-    print(
-        f"Wrote {len(monthly_loads):,} monthly loads to '{out_dir / 'monthly_loads.csv'}'"
+    out_results_dir = out_dir / "results"
+    monthly = copy_results(results_dir, out_results_dir)
+    monthly_columns = [
+        "station_id",
+        "nutrient",
+        "year",
+        "month",
+        "load_kg",
+        "days_missing_pred",
+        "days_missing_flow",
+    ]
+    monthly_loads = (
+        pd.concat(monthly, ignore_index=True)
+        if monthly
+        else pd.DataFrame(columns=monthly_columns)
     )
+    monthly_loads_path = out_results_dir / "monthly_loads.csv"
+    monthly_loads.to_csv(monthly_loads_path, index=False)
+    print(f"Wrote {len(monthly_loads):,} monthly loads to '{monthly_loads_path}'")
 
     # Step 2: observations
     observations, dois = build_observations(project_dir)
