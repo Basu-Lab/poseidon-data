@@ -16,10 +16,6 @@ Requires Python >= 3.12 and [uv](https://docs.astral.sh/uv/).
 uv sync
 ```
 
-> **Note:** `wrtds-py` is currently installed from a local checkout at `../wrtds-py` (see `pyproject.toml`). Until it
-> is released on PyPI, clone [WRTDS-Py](https://github.com/Basu-Lab/WRTDS-Py) next to this repository before running
-> `uv sync`.
-
 ## Configuration
 
 Copy `.env.example` to `.env` at the repository root and fill in:
@@ -59,7 +55,7 @@ Steps are standalone CLI scripts, run in order. Steps 1–3 are installed as com
 | 6 | `build_geojson_from_map.py <map.json>` | `colocated-stations_wq-q.geojson` next to the map |
 | 7 | `create_timeseries.py <daily-concentration_X.json> -m <map> -q <q.nc>` | `timeseries/<species>/<wq_id>.csv` |
 | 8 | `run_wrtds.py <timeseries/<species>>` | `results/<species>/<wq_id>.csv`, `results/summary_<species>.{json,csv}` |
-| 9 | `build_publication.py <run_dir>` | `publication/`: `results/` (accepted stations without rejected years, `monthly_loads.csv` with `days_missing_pred` and `days_missing_flow`), `observations.csv`, `sources.csv` |
+| 9 | `build_publication.py <run_dir>` | `publication/`: `results/` (accepted stations without rejected years, `monthly_loads.csv` with `days_missing_pred` and `days_missing_flow`), `observations.csv`, `sources.csv`, `locations.csv` |
 
 The basin (5a) and river (5b) maps are harmonized into `gis/colocation-map_final.json` in
 `notebooks/compare_colocation.ipynb`; steps 7 and 8 use that final map. Outputs are written relative to the input path, so all steps of a run share one folder:

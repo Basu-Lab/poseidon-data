@@ -23,7 +23,7 @@ dependencies = [
     "scipy>=1.17.1",
     "seaborn>=0.13.2",
     "tqdm>=4.67.3",
-    "wrtds-py",
+    "wrtds-py>=1.0.0",
     "xarray[io]>=2026.7.0",
 ]
 
@@ -38,4 +38,3 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 datastream-py = { git = "https://github.com/datastreamapp/datastream-py" }
-wrtds-py = { path = "../wrtds-py", editable = true }

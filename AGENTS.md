@@ -9,7 +9,7 @@ Maintainer: Manuel Álvarez Chaves (original scripts by Juliane Mai and Meghan M
 ## Environment
 
 - Python >= 3.12, managed with `uv` (`uv sync`, `uv run ...`). Package lives in `src/poseidon_data/`.
-- `wrtds-py` is an editable local dependency at `../wrtds-py`; `datastream-py` comes from GitHub.
+- `wrtds-py` (`>=1.0.0`) comes from PyPI; `datastream-py` comes from GitHub (`[tool.uv.sources]`).
 - `download.py` needs `API_KEY=...` in `.env` at the repo root (DataStream API key).
 - External data (not in this repo) lives under `EXTERNAL_DATA_DIR` (`.env`; defaults to
   `/Users/manuel/Projects/basin-factory/data/`), resolved in `utils/paths.py`: HYDAT
@@ -110,11 +110,30 @@ GeoJSON for any map. Most scripts derive their output location from the input pa
 
 ## To do
 
-- [ ] `wrtds-py` is an editable path dependency (`../wrtds-py`), so `uv sync` fails outside this machine. Switch
-  `pyproject.toml` to the PyPI release (`wrtds-py>=1.0.0`) once it is published, drop the `[tool.uv.sources]` entry,
-  re-lock and remove the note in `README.md`.
-- [ ] Add a `CITATION.cff` (authors, title, version, license, Zenodo DOI) before the Zenodo release, and link it
-  from `README.md`.
+Zenodo v1.0.0 release (reserved DOIs — drafts only, do not publish until packaged):
+- Publication Dataset (`publication/` only): `10.5281/zenodo.24760194`
+- Full Reproducibility Archive (code + `notebooks/` + raw/intermediate `data/`): `10.5281/zenodo.24760390`
+- Related software (`wrtds-py` v1.0.0): `10.5281/zenodo.24545604`
+
+Checklist:
+- [ ] Bump `version = "1.0.0"` in `pyproject.toml` when ready.
+- [ ] Add `CITATION.cff` (authors, title, version `1.0.0`, GPL-3.0, GitHub URL, reserved Zenodo DOIs) and link
+  it from `README.md`.
+- [ ] Tag `v1.0.0` on GitHub (`Basu-Lab/poseidon-data`).
+- [ ] Write a packaging script to build clean archives + `SHA256SUMS.txt` + standalone `README.md` for each
+  record (excluding `.env`, `.venv`, `.DS_Store`, `__pycache__`):
+  - Record 1 (`10.5281/zenodo.24760194`): top-level `README.md`, `locations.csv`, `sources.csv`,
+    `observations.csv`, `monthly_loads.csv`, `summary_*.{csv,json}`, `results_<solute>.zip` (4 zips),
+    `SHA256SUMS.txt`.
+  - Record 2 (`10.5281/zenodo.24760390`): `README.md`, `poseidon-data-v1.0.0.zip` (`git archive v1.0.0`),
+    `notebooks.zip`, per-stage `data_*.zip` (raw pulls + `raw_compiled`, `preprocessed`, `filtered`, `merged`,
+    `gis`, `timeseries`, `results`; omitting `publication/`), `SHA256SUMS.txt`.
+- [ ] Delete the placeholder file in each Zenodo draft, upload the real files (web UI for Record 1; REST API
+  with personal access token for Record 2), and cross-link under **Related works** (Record 1 `isDerivedFrom`
+  Record 2, Record 2 `isSourceOf` Record 1, both linked to `https://github.com/Basu-Lab/poseidon-data` and
+  `10.5281/zenodo.24545604`).
+- [ ] Verify file list & checksums, then publish both records (and add the paper DOI under **Related works**
+  once accepted).
 
 ## Code style
 

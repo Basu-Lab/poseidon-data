@@ -1619,7 +1619,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.17.1" },
     { name = "seaborn", specifier = ">=0.13.2" },
     { name = "tqdm", specifier = ">=4.67.3" },
-    { name = "wrtds-py", editable = "../wrtds-py" },
+    { name = "wrtds-py", specifier = ">=1.0.0" },
     { name = "xarray", extras = ["io"], specifier = ">=2026.7.0" },
 ]
 
@@ -2400,28 +2400,16 @@ wheels = [
 [[package]]
 name = "wrtds-py"
 version = "1.0.0"
-source = { editable = "../wrtds-py" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "scipy" },
     { name = "tqdm" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "numpy", specifier = ">=2.4.6" },
-    { name = "pandas", specifier = ">=3.0.3" },
-    { name = "scipy", specifier = ">=1.18.0" },
-    { name = "tqdm", specifier = ">=4.68.4" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "ipykernel", specifier = ">=7.3.0" },
-    { name = "matplotlib", specifier = ">=3.11.0" },
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "rpy2", specifier = ">=3.6.7" },
+sdist = { url = "https://files.pythonhosted.org/packages/77/0c/0653f613bd35dc764f189e26b9ce52dfd663193571092b75d3d00f72b4bb/wrtds_py-1.0.0.tar.gz", hash = "sha256:40ac27d20e4236f10122c28e37059a37871b74d180bc9545c19d9e5cba7f0cb6", size = 13358, upload-time = "2026-11-25T23:51:11.32Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/13/3f/54137185d1a7e46759c6101d0b037403d2f5c36be08ab4c8dc0c9d628a50/wrtds_py-1.0.0-py3-none-any.whl", hash = "sha256:3e1f74e2a3ec7dcbf2fd8e0541ab688f1c7c0b18be7ad9bd1102342503cfd138", size = 15670, upload-time = "2026-11-25T23:51:09.882Z" },
 ]
 
 [[package]]
