@@ -116,6 +116,7 @@ Zenodo v1.0.0 release (reserved DOIs — drafts only, do not publish until packa
 - Related software (`wrtds-py` v1.0.0): `10.5281/zenodo.24545604`
 
 Checklist:
+- [ ] Cross link datasets in Zenodo: `isDerivedFrom`, `isSourceOf`, etc.
 - [ ] Bump `version = "1.0.0"` in `pyproject.toml` when ready.
 - [ ] Add `CITATION.cff` (authors, title, version `1.0.0`, GPL-3.0, GitHub URL, reserved Zenodo DOIs) and link
   it from `README.md`.
