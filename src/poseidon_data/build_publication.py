@@ -22,6 +22,12 @@ these per-year dicts are left out of the summary CSV.
   the filtered observations that `merge.py` combined.
 - `sources.csv`: `DOI, DatasetName, Version` of every dataset contributing to `observations.csv`,
   from the metadata files in `raw_compiled/` or `raw/` (and `preprocessed/`).
+- `locations.csv`: one row per WQ station in `observations.csv` (from `merged/`), paired with its
+  co-located HYDAT Q station from `gis/colocation-map_final.json` where available
+  (`wq_station_id, wq_name, wq_latitude, wq_longitude, wq_crs, q_station_id, q_name, q_latitude,
+  q_longitude, q_crs`; `q_*` fields are empty for non-co-located stations). WQ coordinates and
+  source CRS come from `merged/`; Q coordinates (in `WGS84`) come from HYDAT (falling back to
+  `gis/colocated-stations_wq-q.geojson` if the external HYDAT file is unavailable).
 
 `combination_method` is `single sample` or `daily median` (several samples of the variable on that
 day) for single-variable species. For nitrate it is `inorganic nitrogen` ("Inorganic nitrogen
@@ -47,15 +53,32 @@ import shutil
 import sys
 from pathlib import Path
 
+import geopandas as gpd
 import pandas as pd
 from tqdm import tqdm
 
 from poseidon_data.run_wrtds import compute_monthly_loads, write_summary
+from poseidon_data.utils.paths import PATH_HYDAT_STATIONS
 from poseidon_data.utils.variables import SPECIES, VARIABLES
 
 PUBLICATION_DIR = "publication"
+COLOCATION_MAP = Path("gis") / "colocation-map_final.json"
+COLOCATED_GEOJSON = Path("gis") / "colocated-stations_wq-q.geojson"
+EPSG_WGS84 = "EPSG:4326"
 METADATA_DIRS = ["raw_compiled", "raw", "preprocessed"]
 METADATA_COLUMNS = ["DOI", "DatasetName", "Version"]
+LOCATION_COLUMNS = [
+    "wq_station_id",
+    "wq_name",
+    "wq_latitude",
+    "wq_longitude",
+    "wq_crs",
+    "q_station_id",
+    "q_name",
+    "q_latitude",
+    "q_longitude",
+    "q_crs",
+]
 
 NITRATE_VARIABLES = {
     "inorganic": "Inorganic nitrogen (nitrate and nitrite)",
@@ -270,6 +293,130 @@ def build_sources(project_dir: Path, dois: set[str]) -> pd.DataFrame:
 
 
 # =============================================================================
+# Locations
+# =============================================================================
+
+
+def load_wq_locations(merged_dir: Path) -> dict[str, dict]:
+    """Station metadata (name, coordinates and source CRS) from the merged species JSONs."""
+    stations: dict[str, dict] = {}
+    for species in SPECIES:
+        merged_path = merged_dir / f"daily-concentration_{species}.json"
+        if not merged_path.exists():
+            continue
+        merged = json.loads(merged_path.read_text(encoding="utf-8"))
+        for station_id, info in merged.items():
+            if station_id not in stations:
+                stations[station_id] = {
+                    "wq_name": info.get("name"),
+                    "wq_latitude": info.get("latitude"),
+                    "wq_longitude": info.get("longitude"),
+                    "wq_crs": info.get("crs", "UNKWN"),
+                }
+    return stations
+
+
+def load_q_locations(project_dir: Path, hydat_path: Path | None) -> dict[str, dict]:
+    """Q station metadata (name, WGS84 coordinates) from HYDAT or colocated-stations_wq-q.geojson."""
+    try:
+        has_hydat = hydat_path is not None and hydat_path.exists()
+    except OSError:
+        has_hydat = False
+
+    if has_hydat:
+        gdf = gpd.read_file(hydat_path).to_crs(EPSG_WGS84)
+        return {
+            str(row["StationNum"]): {
+                "q_name": row["NameNom"],
+                "q_latitude": float(row.geometry.y),
+                "q_longitude": float(row.geometry.x),
+                "q_crs": "WGS84",
+            }
+            for _, row in gdf.iterrows()
+        }
+
+    geojson_path = project_dir / COLOCATED_GEOJSON
+    if geojson_path.exists():
+        gdf = gpd.read_file(geojson_path).to_crs(EPSG_WGS84)
+        gdf = gdf[gdf["type"] == "Q"]
+        return {
+            str(row["gauge_id"]): {
+                "q_name": row["name"],
+                "q_latitude": float(row.geometry.y),
+                "q_longitude": float(row.geometry.x),
+                "q_crs": "WGS84",
+            }
+            for _, row in gdf.iterrows()
+        }
+
+    print(
+        f"Warning: neither HYDAT stations ('{hydat_path}') nor '{geojson_path}' found; "
+        "Q station coordinates will be empty."
+    )
+    return {}
+
+
+def build_locations(
+    project_dir: Path,
+    colocation_map_path: Path | None = None,
+    hydat_path: Path | None = PATH_HYDAT_STATIONS,
+) -> pd.DataFrame:
+    """One row per WQ station from `merged/`, with matched Q station metadata when co-located."""
+    wq_meta = load_wq_locations(project_dir / "merged")
+
+    map_path = colocation_map_path or project_dir / COLOCATION_MAP
+    if map_path.exists():
+        coloc_map: dict[str, str] = json.loads(map_path.read_text(encoding="utf-8"))
+        q_meta = load_q_locations(project_dir, hydat_path)
+    else:
+        print(
+            f"Warning: '{map_path}' not found. Writing WQ stations without Q co-location."
+        )
+        coloc_map = {}
+        q_meta = {}
+
+    rows = []
+    missing_wq, missing_q = 0, 0
+    for wq_id in sorted(set(wq_meta) | set(coloc_map)):
+        wq_info = wq_meta.get(wq_id)
+        if wq_info is None:
+            missing_wq += 1
+            wq_info = {}
+
+        q_id = coloc_map.get(wq_id)
+        q_info: dict = {}
+        if q_id is not None:
+            q_info = q_meta.get(q_id) or {}
+            if not q_info:
+                missing_q += 1
+
+        rows.append(
+            {
+                "wq_station_id": wq_id,
+                "wq_name": wq_info.get("wq_name"),
+                "wq_latitude": wq_info.get("wq_latitude"),
+                "wq_longitude": wq_info.get("wq_longitude"),
+                "wq_crs": wq_info.get("wq_crs"),
+                "q_station_id": q_id,
+                "q_name": q_info.get("q_name"),
+                "q_latitude": q_info.get("q_latitude"),
+                "q_longitude": q_info.get("q_longitude"),
+                "q_crs": q_info.get("q_crs"),
+            }
+        )
+
+    if missing_wq:
+        print(
+            f"Warning: {missing_wq:,} WQ stations from '{map_path.name}' not found in 'merged/'."
+        )
+    if missing_q:
+        print(
+            f"Warning: {missing_q:,} Q stations from '{map_path.name}' not found in Q metadata."
+        )
+    return pd.DataFrame(rows, columns=LOCATION_COLUMNS)
+
+
+# =============================================================================
 # Main
 # =============================================================================
 
@@ -290,6 +437,19 @@ def main():
         type=Path,
         default=None,
         help=f"Output folder (default: <project_dir>/{PUBLICATION_DIR}).",
+    )
+    parser.add_argument(
+        "--colocation-map",
+        type=Path,
+        default=None,
+        help=f"Co-location map JSON (default: <project_dir>/{COLOCATION_MAP}).",
+    )
+    parser.add_argument(
+        "-q",
+        "--hydat",
+        type=Path,
+        default=PATH_HYDAT_STATIONS,
+        help="Path to the HYDAT Q stations GeoJSON (falls back to gis/colocated-stations_wq-q.geojson).",
     )
     parser.add_argument(
         "--overwrite",
@@ -344,6 +504,15 @@ def main():
     sources = build_sources(project_dir, dois)
     sources.to_csv(out_dir / "sources.csv", index=False)
     print(f"Wrote {len(sources):,} sources to '{out_dir / 'sources.csv'}'")
+
+    # Step 4: co-located station locations
+    locations = build_locations(
+        project_dir,
+        colocation_map_path=args.colocation_map,
+        hydat_path=args.hydat,
+    )
+    locations.to_csv(out_dir / "locations.csv", index=False)
+    print(f"Wrote {len(locations):,} locations to '{out_dir / 'locations.csv'}'")
 
 
 if __name__ == "__main__":

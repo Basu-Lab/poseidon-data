@@ -41,7 +41,7 @@ Steps run in order, as separate CLI scripts. Only steps 1–3 are registered ent
 | 6 | `build_geojson_from_map.py <map.json>` | a co-location map (basin, stream or harmonized) | `colocated-stations_wq-q.geojson` next to the map |
 | 7 | `create_timeseries.py <daily-concentration_X.json> -m <map> -q <q.nc>` | merged JSON + map + xarray Q (`q_cms`, `gauge_id`) | `timeseries/<solute>/<wq_id>.csv` (`Date,Q,Conc,Uncen`) |
 | 8 | `run_wrtds.py <timeseries/<solute>> [-w N]` | station CSVs (or one `<id>.csv`: always re-fitted, overwrites its record); `-w` fits stations in parallel | `results/<solute>/<id>.csv`, `results/summary_<solute>.{json,csv}` (CSV without per-year dicts), `results/report.txt` |
-| 9 | `build_publication.py <run_dir> [-o OUT] [--overwrite]` | `results/`, `merged/`, `filtered/`, metadata in `raw_compiled/`/`raw/`/`preprocessed/` | `publication/`: `results/` of accepted stations with valid monthly loads, without `years_rejected`, and `results/monthly_loads.csv` (`days_missing_pred`, `days_missing_flow`); `observations.csv`, `sources.csv` |
+| 9 | `build_publication.py <run_dir> [-o OUT] [--overwrite]` | `results/`, `merged/`, `filtered/`, `gis/colocation-map_final.json`, metadata in `raw_compiled/`/`raw/`/`preprocessed/` | `publication/`: `results/` of accepted stations with valid monthly loads, without `years_rejected`, and `results/monthly_loads.csv` (`days_missing_pred`, `days_missing_flow`); `observations.csv`, `sources.csv`, `locations.csv` |
 
 The basin and stream maps are harmonized into a final map outside these scripts (notebooks); step 6 builds the
 GeoJSON for any map. Most scripts derive their output location from the input path, so the `data/<date>/`
