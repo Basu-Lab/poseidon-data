@@ -1,54 +1,81 @@
+"""Unified file + console logger for poseidon-data pipeline steps."""
+
 import logging
-import os
 import sys
+from pathlib import Path
+from types import TracebackType
 
 
 class ReportLogger:
-    """
-    A unified logger class that writes logs directly to a specified 
-    data directory and a custom log file name.
-    """
-    def __init__(self, output_dir: str, log_filename: str = "report.log"):
-        self.output_dir = output_dir
-        self.log_filename = log_filename
-        
-        # Automatically handle directory creation (e.g., 'data/2026-05-22/raw')
-        if not os.path.exists(self.output_dir):
-            os.makedirs(self.output_dir)
-            
-        # Define the complete filepath for the log
-        self.log_filepath = os.path.join(self.output_dir, self.log_filename)
-        
-        # Initialize standard logging framework using the filename as the unique logger name
-        self.logger = logging.getLogger(self.log_filename)
-        self.logger.setLevel(logging.INFO)
-        
-        # Prevent duplicate handlers if the logger is accessed multiple times
-        if not self.logger.handlers:
-            self._setup_handlers()
+    """Logger that writes formatted messages to a directory's log file and stdout.
 
-    def _setup_handlers(self):
-        # Clean, scannable format: [Timestamp] [LEVEL] Message
+    Loggers are keyed by the resolved log filepath so multiple pipeline steps
+    writing to separate ``report.log`` files never collide.
+    """
+
+    def __init__(
+        self,
+        output_dir: Path | str,
+        log_filename: str = "report.log",
+        *,
+        console: bool = True,
+        level: int = logging.INFO,
+    ) -> None:
+        self.output_dir = Path(output_dir).resolve()
+        self.log_filename = log_filename
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+        self.log_filepath = (self.output_dir / self.log_filename).resolve()
+
+        logger_name = f"poseidon_data.report.{self.log_filepath}"
+        self.logger = logging.getLogger(logger_name)
+        self.logger.setLevel(level)
+        self.logger.propagate = False
+
+        if not self.logger.handlers:
+            self._setup_handlers(console=console)
+
+    def _setup_handlers(self, *, console: bool = True) -> None:
         log_format = logging.Formatter(
-            '[%(asctime)s] [%(levelname)s] %(message)s',
-            datefmt='%Y-%m-%d %H:%M:%S'
+            "[%(asctime)s] [%(levelname)s] %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
         )
 
-        # 1. Terminal Console Handler
-        console_handler = logging.StreamHandler(sys.stdout)
-        console_handler.setFormatter(log_format)
-        self.logger.addHandler(console_handler)
+        if console:
+            console_handler = logging.StreamHandler(sys.stdout)
+            console_handler.setFormatter(log_format)
+            self.logger.addHandler(console_handler)
 
-        # 2. File Handler pointing exactly to your raw data path
-        file_handler = logging.FileHandler(self.log_filepath, encoding='utf-8')
+        file_handler = logging.FileHandler(self.log_filepath, encoding="utf-8")
         file_handler.setFormatter(log_format)
         self.logger.addHandler(file_handler)
 
-    def info(self, message: str):
+    def debug(self, message: str) -> None:
+        self.logger.debug(message)
+
+    def info(self, message: str) -> None:
         self.logger.info(message)
 
-    def warning(self, message: str):
+    def warning(self, message: str) -> None:
         self.logger.warning(message)
 
-    def error(self, message: str, exc_info: bool = False):
+    def error(self, message: str, exc_info: bool = False) -> None:
         self.logger.error(message, exc_info=exc_info)
+
+    def close(self) -> None:
+        """Flush, close, and detach all handlers associated with this logger."""
+        for handler in list(self.logger.handlers):
+            handler.flush()
+            handler.close()
+            self.logger.removeHandler(handler)
+
+    def __enter__(self) -> "ReportLogger":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()

@@ -9,7 +9,7 @@ Metadata:
 
 Usage
 -----
-    uv run python src/poseidon_data/river_co-location.py <path_to_gis_dir>
+    uv run python -m poseidon_data.river_colocation <path_to_gis_dir>
         [--q-stations <path>] [--geoglows-dir <path>] [--hydrorivers <path>]
 
 Output: <gis_dir>/colocation-map_river.json ({wq_id: q_id})

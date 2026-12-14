@@ -9,7 +9,7 @@ Metadata:
 
 Usage
 -----
-    uv run python src/poseidon_data/basin_co-location.py <path_to_gis_dir> [--q-stations <HYDAT_Stations.geojson>]
+    uv run python -m poseidon_data.basin_colocation <path_to_gis_dir> [--q-stations <HYDAT_Stations.geojson>]
 
 Outputs (in <gis_dir>)
 ----------------------
@@ -39,26 +39,30 @@ DEFAULT_PATH_HYDAT = PATH_HYDAT_STATIONS
 MAX_DISTANCE_M = 5000
 MIN_OVERLAP_PCT = 95.0
 
-CONFIG_DELINEATOR = DelineatorConfig(
-    auto_download=True,
-    high_res=True,
-    rivers=False,
-    outlets=True,  # Needed to report how far the outlet was snapped
-    fill=True,
-    simplify=False,
-    search_dist=10,  # km
-    output_format="geojson",
-)
+def get_delineator_config() -> DelineatorConfig:
+    """Build the default delineator configuration lazily to avoid import-time I/O."""
+    return DelineatorConfig(
+        auto_download=True,
+        high_res=True,
+        rivers=False,
+        outlets=True,  # Needed to report how far the outlet was snapped
+        fill=True,
+        simplify=False,
+        search_dist=10,  # km
+        output_format="geojson",
+    )
 
 
 def delineate_basin(
-    lat: float, lon: float, config: DelineatorConfig = CONFIG_DELINEATOR
+    lat: float, lon: float, config: DelineatorConfig | None = None
 ) -> gpd.GeoDataFrame:
     """Delineate the watershed of an outlet in WGS84 coordinates.
 
     The requested outlet and the distance (m) to the snapped outlet are stored as columns so that
     cached basins can be validated and snapping can be reviewed.
     """
+    if config is None:
+        config = get_delineator_config()
     watershed, _, outlets = delineate(lat, lon, config)
     if watershed is None or watershed.empty:
         raise ValueError("Delineator returned no watershed")
