@@ -1,32 +1,21 @@
 """
-Benchmark WRTDS and WRTDS-K in Python (`wrtds-py`) against the USGS R package (`EGRET`).
+Benchmark WRTDS and WRTDS-K in Python (``wrtds-py``) against the USGS R package (``EGRET``).
 
-Mirrors `run_wrtds.py`: loads station time series from `timeseries/<solute>/`, fits both
-`wrtds-py` (`WRTDS` + `WRTDSK`) and R `EGRET` (`modelEstimation` + `WRTDSKalman`) with
-identical window/censoring settings, and compares log-space R^2 on concentration and flux
-for base WRTDS (`yHat`) and WRTDS-K (`ln(ConcKalman)` / `ln(GenConc)`) on sample dates.
+Shares ``WRTDSConfig``, ``build_wrtds``, ``load_station``, ``run_parallel``, and atomic JSON
+helpers directly from ``poseidon_data.run_wrtds``. Only summary statistics and timing are
+saved (no per-station prediction CSVs): ``benchmark_<solute>.json``, ``benchmark_<solute>.csv``,
+and ``report.txt``.
 
-Only summary statistics and timing are saved (no per-station prediction CSVs):
-`benchmark_<solute>.json`, `benchmark_<solute>.csv`, and `report.txt`.
-
-Requires `Rscript` on PATH with the `EGRET` R package installed.
+Requires ``Rscript`` on PATH with the ``EGRET`` R package installed.
 
 Usage
 -----
-    uv run python src/poseidon_data/benchmark_egret.py <path_to_timeseries_solute_dir>
-    uv run python src/poseidon_data/benchmark_egret.py <path_to_timeseries_solute_dir>/<station_id>.csv
-    uv run python src/poseidon_data/benchmark_egret.py <path_to_timeseries_solute_dir> --sample 20 -w 4
-    uv run python src/poseidon_data/benchmark_egret.py <path_to_timeseries_solute_dir> -w 16 -o <out_dir>
-
-Stations already present in `benchmark_<solute>.json` are skipped when a directory is passed,
-so interrupted runs can resume cleanly. A single station CSV is always re-fitted.
-
-Example
--------
-    uv run python src/poseidon_data/benchmark_egret.py data/consolidated/2026-11-10/timeseries/nitrate --sample 10 -w 4
+    uv run python -m poseidon_data.benchmark_egret <timeseries_solute_dir_or_csv>
+        [--sample 20] [-w 4] [-o <out_dir>]
 """
 
 import argparse
+import os
 import random
 import shutil
 import subprocess
@@ -34,9 +23,8 @@ import sys
 import tempfile
 import time
 import warnings
-from collections.abc import Iterator
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -44,29 +32,24 @@ from tqdm import tqdm
 from wrtds_py import WRTDSK
 
 from poseidon_data.run_wrtds import (
-    MIN_OBSERVATIONS,
+    DEFAULT_WRTDS_CONFIG,
+    FLUSH_EVERY_N,
+    FLUSH_INTERVAL_S,
+    WRTDSConfig,
     _r2,
     _round,
+    append_to_report,
     build_wrtds,
     load_station,
     read_json,
-    silence_inner_tqdm,
-    write_json,
+    run_parallel,
+    write_json_atomic,
 )
+from poseidon_data.utils.layout import RunLayout
 
 warnings.filterwarnings("ignore", category=UserWarning, module="wrtds_py")
 
-BENCHMARK_DIR = "benchmark_egret"
-
-# Shared WRTDS / WRTDS-K parameters (matching run_wrtds.py)
-WINDOW_Y = 7.0
-WINDOW_Q = 2.0
-WINDOW_S = 0.5
-MIN_NUM_OBS = MIN_OBSERVATIONS
-MIN_NUM_UNCEN = MIN_OBSERVATIONS
-KALMAN_RHO = 0.9
-KALMAN_NITER = 100
-KALMAN_SEED = 42
+BENCHMARK_DIR: str = "benchmark_egret"
 
 R_FIT_SCRIPT = r"""
 args <- commandArgs(trailingOnly = TRUE)
@@ -163,27 +146,19 @@ write.csv(timing_out, out_timing, row.names = FALSE)
 """
 
 
-# =============================================================================
-# I/O helpers
-# =============================================================================
-
-
-def write_summary(json_path: Path, summary: dict) -> None:
-    """Writes the benchmark summary sorted by station ID as JSON and CSV."""
-    summary = dict(sorted(summary.items()))
-    write_json(json_path, summary)
-    if summary:
-        df = pd.DataFrame.from_dict(summary, orient="index")
-        df.to_csv(json_path.with_suffix(".csv"), index=False)
-
-
-def append_to_report(report_file_path: Path, solute: str, message: str) -> None:
-    with report_file_path.open("a", encoding="utf-8") as f:
-        f.write(f"[{solute}] {message}\n")
+def write_benchmark_summary(json_path: Path, summary: dict[str, Any]) -> None:
+    """Atomically write the benchmark summary sorted by station ID as JSON and CSV."""
+    sorted_summary = dict(sorted(summary.items()))
+    write_json_atomic(json_path, sorted_summary)
+    if sorted_summary:
+        csv_path = json_path.with_suffix(".csv")
+        tmp_csv = csv_path.with_suffix(".csv.tmp")
+        pd.DataFrame.from_dict(sorted_summary, orient="index").to_csv(tmp_csv, index=False)
+        os.replace(tmp_csv, csv_path)
 
 
 def check_r_egret() -> str:
-    """Verifies that Rscript and the EGRET package are available; returns EGRET version."""
+    """Verify Rscript and the EGRET package are available; return EGRET version."""
     if shutil.which("Rscript") is None:
         raise RuntimeError("Rscript was not found on PATH.")
     proc = subprocess.run(
@@ -198,31 +173,28 @@ def check_r_egret() -> str:
     return proc.stdout.strip()
 
 
-# =============================================================================
-# Model fitting (Python & R)
-# =============================================================================
-
-
 def fit_python(
-    df_wq: pd.DataFrame, df_q: pd.DataFrame
+    df_wq: pd.DataFrame,
+    df_q: pd.DataFrame,
+    *,
+    config: WRTDSConfig = DEFAULT_WRTDS_CONFIG,
 ) -> tuple[pd.DataFrame, float, float]:
-    """Fits wrtds-py WRTDS and WRTDS-K; returns (daily_df, t_base, t_kalman)."""
-    with silence_inner_tqdm():
-        t0 = time.perf_counter()
-        model = build_wrtds(allow_expansion=True)
-        model.fit(df_wq, df_q, verbose=False)
-        model.predict(df_q)
-        t_base = time.perf_counter() - t0
+    """Fit wrtds-py WRTDS and WRTDS-K; return ``(daily_df, t_base, t_kalman)``."""
+    t0 = time.perf_counter()
+    model = build_wrtds(allow_expansion=config.allow_expansion, config=config)
+    model.fit(df_wq, df_q, verbose=False)
+    model.predict(df_q)
+    t_base = time.perf_counter() - t0
 
-        t1 = time.perf_counter()
-        kalman = WRTDSK(
-            base_model=model,
-            rho=KALMAN_RHO,
-            niter=KALMAN_NITER,
-            seed=KALMAN_SEED,
-        )
-        df_kalman = kalman.filter(df_wq, df_q, verbose=False)
-        t_kalman = time.perf_counter() - t1
+    t1 = time.perf_counter()
+    kalman = WRTDSK(
+        base_model=model,
+        rho=config.kalman_rho,
+        niter=config.kalman_niter,
+        seed=config.kalman_seed,
+    )
+    df_kalman = kalman.filter(df_wq, df_q, verbose=False)
+    t_kalman = time.perf_counter() - t1
 
     daily_out = pd.DataFrame(
         {
@@ -236,9 +208,14 @@ def fit_python(
 
 
 def fit_egret_r(
-    df_wq: pd.DataFrame, df_q: pd.DataFrame, station_id: str, solute: str
+    df_wq: pd.DataFrame,
+    df_q: pd.DataFrame,
+    station_id: str,
+    solute: str,
+    *,
+    config: WRTDSConfig = DEFAULT_WRTDS_CONFIG,
 ) -> tuple[pd.DataFrame, float, float]:
-    """Fits EGRET modelEstimation and WRTDSKalman in R; returns (daily_df, t_base, t_kalman)."""
+    """Fit EGRET modelEstimation and WRTDSKalman in R; return ``(daily_df, t_base, t_kalman)``."""
     with tempfile.TemporaryDirectory(prefix="egret_bench_") as tmp:
         tmp_dir = Path(tmp)
         r_script = tmp_dir / "fit_egret.R"
@@ -267,14 +244,14 @@ def fit_egret_r(
             str(out_timing),
             station_id,
             solute,
-            str(WINDOW_Y),
-            str(WINDOW_Q),
-            str(WINDOW_S),
-            str(MIN_NUM_OBS),
-            str(MIN_NUM_UNCEN),
-            str(KALMAN_RHO),
-            str(KALMAN_NITER),
-            str(KALMAN_SEED),
+            str(config.window_time),
+            str(config.window_discharge),
+            str(config.window_season),
+            str(config.min_num_obs),
+            str(config.min_num_uncen),
+            str(config.kalman_rho),
+            str(config.kalman_niter),
+            str(config.kalman_seed),
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
@@ -304,11 +281,6 @@ def fit_egret_r(
     return daily_r, t_base, t_kalman
 
 
-# =============================================================================
-# Comparison metrics
-# =============================================================================
-
-
 def _diff(a: float | None, b: float | None) -> float | None:
     return (a - b) if (a is not None and b is not None) else None
 
@@ -317,15 +289,10 @@ def compute_comparison_metrics(
     df_wq: pd.DataFrame,
     daily_py: pd.DataFrame,
     daily_r: pd.DataFrame,
-) -> dict:
-    """Compares wrtds-py vs EGRET log-space R^2 on concentration and flux (sample dates)."""
-    sample = (
-        df_wq[["Conc"]]
-        .join([daily_py, daily_r])
-        .replace([np.inf, -np.inf], np.nan)
-    )
+) -> dict[str, float | None]:
+    """Compare wrtds-py vs EGRET log-space R^2 on concentration and flux (sample dates)."""
+    sample = df_wq[["Conc"]].join([daily_py, daily_r]).replace([np.inf, -np.inf], np.nan)
 
-    # --- Base WRTDS (log-space using yHat) ---
     base = sample[["Conc", "LogQ_py", "LogQ_r", "yHat_py", "yHat_r"]].dropna()
     base = base[base["Conc"] > 0]
     if len(base) >= 2:
@@ -343,7 +310,6 @@ def compute_comparison_metrics(
         r2_conc_base_py = r2_conc_base_r = None
         r2_flux_base_py = r2_flux_base_r = None
 
-    # --- WRTDS-K (log-space using ln(ConcKalman) / ln(GenConc)) ---
     kal = sample[["Conc", "LogQ_py", "LogQ_r", "ConcKalman_py", "ConcKalman_r"]].dropna()
     kal = kal[(kal["Conc"] > 0) & (kal["ConcKalman_py"] > 0) & (kal["ConcKalman_r"] > 0)]
     if len(kal) >= 2:
@@ -377,25 +343,15 @@ def compute_comparison_metrics(
     }
 
 
-# =============================================================================
-# Station pipeline
-# =============================================================================
-
-
-def process_station(file_path: Path, solute: str) -> dict:
-    """Loads one station, fits wrtds-py and EGRET, and returns its benchmark record."""
+def process_station(file_path: Path, solute: str) -> dict[str, Any]:
+    """Load one station, fit wrtds-py and EGRET, and return its benchmark record."""
     station_id = file_path.stem
-
-    # 1. Load (exact same preprocessing as run_wrtds.py)
     df_q, df_wq, _ = load_station(file_path)
 
-    # 2. Fit Python (wrtds-py) and R (EGRET)
     daily_py, t_py_base, t_py_kalman = fit_python(df_wq, df_q)
     daily_r, t_r_base, t_r_kalman = fit_egret_r(
         df_wq, df_q, station_id=station_id, solute=solute
     )
-
-    # 3. Compute comparison metrics
     metrics = compute_comparison_metrics(df_wq, daily_py, daily_r)
 
     num_obs = len(df_wq)
@@ -415,42 +371,27 @@ def process_station(file_path: Path, solute: str) -> dict:
     }
 
 
-def benchmark_station(file_path: Path, solute: str) -> tuple[str, dict | None, str | None]:
-    """Runs process_station and returns (station_id, record, error message)."""
+def benchmark_station(
+    file_path: Path, solute: str
+) -> tuple[str, dict[str, Any] | None, str | None]:
+    """Run ``process_station`` and return ``(station_id, record, error_message)``."""
     station_id = file_path.stem
     try:
         return station_id, process_station(file_path, solute), None
-    except Exception as e:
-        return station_id, None, f"Station {station_id}: {e}"
-
-
-def run_stations(tasks: list[tuple], workers: int) -> Iterator[tuple]:
-    """Yields benchmark_station results, in completion order when running in parallel."""
-    if workers == 1:
-        for task in tasks:
-            yield benchmark_station(*task)
-        return
-
-    with ProcessPoolExecutor(max_workers=workers) as executor:
-        futures = [executor.submit(benchmark_station, *task) for task in tasks]
-        try:
-            for future in as_completed(futures):
-                yield future.result()
-        except BaseException:
-            executor.shutdown(wait=False, cancel_futures=True)
-            raise
+    except Exception as err:
+        return station_id, None, f"Station {station_id}: {err}"
 
 
 def format_summary_report(
     solute: str,
     egret_version: str,
-    summary: dict,
+    summary: dict[str, Any],
     total_requested: int,
     failed_count: int,
     elapsed_s: float,
     workers: int,
 ) -> str:
-    """Formats an aggregate benchmark summary across all completed stations."""
+    """Format an aggregate benchmark summary across all completed stations."""
     lines = [
         "",
         "-" * 70,
@@ -502,20 +443,14 @@ def format_summary_report(
     return "\n".join(lines)
 
 
-# =============================================================================
-# Main
-# =============================================================================
-
-
-def main():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Benchmark WRTDS and WRTDS-K in Python (wrtds-py) against R EGRET."
     )
     parser.add_argument(
         "ts_path",
         type=Path,
-        help="Path to a timeseries solute directory, or to a single station CSV in one "
-        "(always re-fitted, overwriting its cached record).",
+        help="Path to a timeseries solute directory or a single station CSV.",
     )
     parser.add_argument(
         "-o",
@@ -543,6 +478,11 @@ def main():
         default=42,
         help="Random seed used with --sample (default: 42).",
     )
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
 
     if args.workers < 1:
@@ -550,11 +490,10 @@ def main():
     if args.sample is not None and args.sample < 1:
         parser.error("--sample must be a positive integer.")
 
-    # Verify R / EGRET before starting
     try:
         egret_version = check_r_egret()
-    except RuntimeError as e:
-        print(f"Error: {e}")
+    except RuntimeError as err:
+        print(f"Error: {err}", file=sys.stderr)
         sys.exit(1)
 
     ts_path: Path = args.ts_path
@@ -572,19 +511,18 @@ def main():
             rng = random.Random(args.seed)
             files_ts = sorted(rng.sample(files_ts, args.sample))
     else:
-        print(f"Error: '{ts_path}' is not a directory or a station CSV file.")
+        print(f"Error: '{ts_path}' is not a directory or a station CSV file.", file=sys.stderr)
         sys.exit(1)
 
-    # Paths
     solute = ts_dir.name
-    path_project = ts_dir.parent.parent
-    path_out = args.output if args.output is not None else (path_project / BENCHMARK_DIR)
+    layout = RunLayout.from_stage_dir(ts_dir)
+    path_out = args.output if args.output is not None else (layout.run_dir / BENCHMARK_DIR)
     path_out.mkdir(parents=True, exist_ok=True)
 
     report_path = path_out / "report.txt"
     summary_path = path_out / f"benchmark_{solute}.json"
 
-    if not report_path.exists():
+    if not report_path.is_file():
         banner = "=" * 70
         report_path.write_text(
             f"{banner}\nWRTDS-Py vs EGRET (R) Benchmark Report\n{banner}\n\n",
@@ -593,17 +531,17 @@ def main():
 
     summary = read_json(summary_path)
 
-    # Reuse cached records in benchmark_<solute>.json (a single station is always re-fitted)
     tasks = []
     for file_path in files_ts:
         station_id = file_path.stem
         cached_rec = summary.get(station_id, {})
-        is_cached = not single_station and "r2_flux_base_r" in cached_rec
-        if is_cached:
+        if not single_station and "r2_flux_base_r" in cached_rec:
             continue
         tasks.append((file_path, solute))
 
     failed_count = 0
+    pending_writes = 0
+    last_flush = time.perf_counter()
     start_time = time.perf_counter()
 
     pbar = tqdm(
@@ -614,21 +552,29 @@ def main():
         ascii=True,
         dynamic_ncols=True,
     )
-    for station_id, record, error in run_stations(tasks, args.workers):
-        pbar.update()
-        if error:
-            failed_count += 1
-            append_to_report(report_path, solute, error)
-            if single_station:
-                print(error)
-            continue
+    try:
+        for station_id, record, error in run_parallel(benchmark_station, tasks, args.workers):
+            pbar.update()
+            if error:
+                failed_count += 1
+                append_to_report(report_path, solute, error)
+                if single_station:
+                    print(error)
+                continue
 
-        summary[station_id] = record
-        write_summary(summary_path, summary)
-    pbar.close()
+            summary[station_id] = record
+            pending_writes += 1
+            now = time.perf_counter()
+            if pending_writes >= FLUSH_EVERY_N or (now - last_flush) >= FLUSH_INTERVAL_S:
+                write_benchmark_summary(summary_path, summary)
+                pending_writes = 0
+                last_flush = now
+    finally:
+        pbar.close()
+        if pending_writes > 0:
+            write_benchmark_summary(summary_path, summary)
 
     elapsed_s = time.perf_counter() - start_time
-
     requested_ids = {f.stem for f in files_ts}
     run_summary = {k: v for k, v in summary.items() if k in requested_ids}
     summary_report = format_summary_report(
@@ -641,9 +587,8 @@ def main():
         workers=args.workers,
     )
 
-    with report_path.open("a", encoding="utf-8") as f:
-        f.write(summary_report)
-
+    with report_path.open("a", encoding="utf-8") as fh:
+        fh.write(summary_report)
     print(summary_report)
 
 
