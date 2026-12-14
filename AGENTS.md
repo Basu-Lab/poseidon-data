@@ -90,9 +90,9 @@ loader, `to_wgs84`, river matching), `variables.py`, and `filters/`.
 - Distances and areas are computed in **EPSG:3978** (Canada Atlas Lambert); GeoJSON outputs are written in
   **EPSG:4326**. Always `.to_crs()` on read.
 - **Unregulated HYDAT stations only:** `utils.spatial.load_hydat_stations(..., unregulated_only=True)` strictly
-  retains `regulated == False` (excluding both `True` and `null`, matching `regulated_status == "natural"`). Used
-  across `basin_colocation.py`, `river_colocation.py`, `harmonize_colocation.py`, `build_geojson_from_map.py`, and
-  verified in `build_publication.py`.
+  retains `regulated == False` (including `float64` `0.0` from `pyogrio`; excluding `True`/`1.0` and `null`,
+  matching `regulation_status == "natural"`). Used across `basin_colocation.py`, `river_colocation.py`,
+  `harmonize_colocation.py`, `build_geojson_from_map.py`, and verified in `build_publication.py`.
 - IDs: WQ stations use `gauge_id` (DataStream LocationId, numeric string); Q stations use HYDAT `StationNum`
   (e.g. `01CC009`). Co-location maps are JSON `{wq_id: q_id}`; a Q gauge can serve several WQ stations.
 - Both co-location methods use a **5 km** WQ–Q search radius (`utils.spatial.find_candidates`); the closest

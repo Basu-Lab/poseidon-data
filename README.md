@@ -57,6 +57,34 @@ Convenience multi-step pipelines:
 - `uv run poseidon run-wq <run_dir>` runs steps **1c → 2 → 3 → 4**.
 - `uv run poseidon run-loads <run_dir> [-q <q.nc>] [-w N] [--overwrite]` runs steps **7 → 8 → 9**.
 
+### End-to-end walkthrough (after a new raw pull)
+
+```bash
+RUN_DATE=2026-12-15
+RUN_DIR=data/consolidated/$RUN_DATE
+
+# 1. Consolidate all raw pulls into raw_compiled/ (DOI-level replacement)
+uv run poseidon merge-pulls data/ --run-date $RUN_DATE
+
+# 2. Preprocess (TP -> OP), filter (River/Stream, 1980-2025), merge, and build WQ GeoJSON
+uv run poseidon run-wq $RUN_DIR
+
+# 3. Co-locate with unregulated HYDAT gauges (optional: copy cached basins/ from a prior run)
+# cp -R data/consolidated/<prev_date>/gis/basins $RUN_DIR/gis/basins
+uv run poseidon colocate-basin $RUN_DIR/gis
+uv run poseidon colocate-river $RUN_DIR/gis
+
+# 4. Compare maps, carry forward unchanged prior decisions, review conflicts, and build final map
+uv run poseidon harmonize-colocation compare $RUN_DIR/gis \
+  --prior-resolved data/consolidated/<prev_date>/gis/plots/conflicts-resolved.csv
+# Fill in 'Decision (b/s/n)' in $RUN_DIR/gis/plots/conflicts.csv and save as conflicts-resolved.csv
+uv run poseidon harmonize-colocation apply $RUN_DIR/gis
+uv run poseidon build-map-geojson $RUN_DIR/gis/colocation-map_final.json
+
+# 5. Export time series, fit WRTDS / WRTDS-K, and build verified publication/ dataset
+uv run poseidon run-loads $RUN_DIR -w 8 --overwrite
+```
+
 All steps of a run share one folder layout (`RunLayout`):
 
 ```
