@@ -82,6 +82,56 @@ class TestLoadHydatStations:
         all_q = load_hydat_stations(hydat_path, crs=EPSG_WGS84, unregulated_only=False)
         assert len(all_q) == 3
 
+    def test_handles_float64_regulated_and_gauge_id_collision(self, tmp_path: Path) -> None:
+        # Mimic real pyogrio output on HYDAT_Stations.geojson:
+        # regulated is float64 (0.0 / 1.0 / NaN), column is 'regulation_status',
+        # and HYDAT also carries a 'gauge_id' column alongside 'StationNum'.
+        hydat_path = _write_hydat_geojson(
+            tmp_path / "HYDAT_real_schema.geojson",
+            [
+                {
+                    "gauge_id": "01AA001",
+                    "StationNum": "01AA001",
+                    "NameNom": "Natural Creek",
+                    "regulated": 0.0,
+                    "regulation_status": "natural",
+                    "lon": -75.0,
+                    "lat": 45.0,
+                },
+                {
+                    "gauge_id": "01AA002",
+                    "StationNum": "01AA002",
+                    "NameNom": "Regulated River",
+                    "regulated": 1.0,
+                    "regulation_status": "regulated",
+                    "lon": -75.001,
+                    "lat": 45.0,
+                },
+                {
+                    "gauge_id": "01AA003",
+                    "StationNum": "01AA003",
+                    "NameNom": "Unknown Brook",
+                    "regulated": float("nan"),
+                    "regulation_status": None,
+                    "lon": -75.002,
+                    "lat": 45.0,
+                },
+            ],
+        )
+
+        unreg = load_hydat_stations(hydat_path, crs=EPSG_CANADA, unregulated_only=True)
+        assert unreg["StationNum"].tolist() == ["01AA001"]
+
+        wq = gpd.GeoDataFrame(
+            [{"gauge_id": "W1"}],
+            geometry=[Point(-75.0, 45.0)],
+            crs=EPSG_WGS84,
+        ).to_crs(EPSG_CANADA)
+        cands = find_candidates(wq, unreg, max_distance=5000)
+        assert "gauge_id" in cands.columns
+        assert cands["gauge_id"].tolist() == ["W1"]
+        assert cands["StationNum"].tolist() == ["01AA001"]
+
     def test_warns_on_regulated_status_discrepancy(self, tmp_path: Path, capsys) -> None:
         hydat_path = _write_hydat_geojson(
             tmp_path / "HYDAT_Stations.geojson",

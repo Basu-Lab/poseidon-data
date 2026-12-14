@@ -84,15 +84,19 @@ def to_wgs84(lat: Any, lon: Any, current_crs: Any = "UNKWN") -> tuple[float, flo
 
 
 def _is_explicit_false(value: Any) -> bool:
-    """Return True iff ``value`` represents an explicit False (rejecting True and null/NaN)."""
+    """Return True iff ``value`` represents an explicit False (rejecting True and null/NaN).
+
+    Handles Python/NumPy booleans, integers (0/1), floats (0.0/1.0, as produced when
+    pyogrio reads a nullable boolean GeoJSON property), and 'false' strings.
+    """
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return False
     if pd.isna(value):
         return False
     if isinstance(value, (bool, np.bool_)):
         return not bool(value)
-    if isinstance(value, (int, np.integer)):
-        return int(value) == 0
+    if isinstance(value, (int, np.integer, float, np.floating)):
+        return float(value) == 0.0
     if isinstance(value, str):
         return value.strip().lower() == "false"
     return False
@@ -144,15 +148,19 @@ def load_hydat_stations(
     is_unreg = reg_col.map(_is_explicit_false)
     is_reg = ~is_null & ~is_unreg
 
-    if "regulated_status" in gdf.columns:
+    status_col = next(
+        (c for c in ("regulation_status", "regulated_status") if c in gdf.columns),
+        None,
+    )
+    if status_col is not None:
         status_natural = (
-            gdf["regulated_status"].astype("string").str.strip().str.lower() == "natural"
+            gdf[status_col].astype("string").str.strip().str.lower() == "natural"
         ).fillna(False)
         n_mismatch = int((is_unreg != status_natural).sum())
         if n_mismatch > 0:
             _emit(
                 f"Warning: {n_mismatch} HYDAT station(s) show a discrepancy between "
-                "'regulated == False' and 'regulated_status == \"natural\"'.",
+                f"'regulated == False' and '{status_col} == \"natural\"'.",
                 logger=logger,
                 warning=True,
             )
@@ -279,6 +287,14 @@ def find_candidates(
     """Return every ``(WQ, Q)`` pair within ``max_distance``, with Euclidean distance."""
     wq_reset = wq_gdf.reset_index(drop=True)
     q_reset = q_gdf.reset_index(drop=True)
+
+    # Avoid colliding WQ's 'gauge_id' with a duplicate 'gauge_id' column in HYDAT Q files
+    if (
+        "gauge_id" in wq_reset.columns
+        and "gauge_id" in q_reset.columns
+        and "StationNum" in q_reset.columns
+    ):
+        q_reset = q_reset.drop(columns=["gauge_id"])
 
     pairs = gpd.sjoin(
         wq_reset,
