@@ -1,123 +1,58 @@
 # DataStream Data Filtering
 
-This directory contains modules and classes designed to filter raw datasets fetched from the DataStream API.
-These filters are applied to the **raw** 'observations' files from DataStream. Later they are merged to combine different variables and handle multiple observations in a single day.
+This document describes Step 2 of the `poseidon-data` pipeline (`poseidon filter` / `2-filter`, implemented in `src/poseidon_data/filter.py` and `src/poseidon_data/utils/filters/`).
 
-## Overview
+Raw DataStream pulls (`raw/` or `raw_compiled/`) intentionally retain all water-body types and years so the raw archive remains reusable. All river-specific, temporal, unit, speciation, imputation, and outlier filtering happens here.
 
-To maintain clean a data pipelines, the filtering logic is structured hierarchically:
+## Architecture
 
-* **`BaseDataFilter`**: Contains common filtering methods applied universally across all variables (e.g., handling missing data). All feature-specific filters must inherit from this base class.
-* **Species Filters**: Independent child classes that depend on `MethodSpeciation` i.e. 'as P' or 'as N'. These classes implement thresholds and rules unique to that specific parameter.
-
-> 📌 **Legacy Note:** The logic implemented here is refactored from the original script `2_filter_raw_data_data_from_datastream.py` before May 22nd, 2026.
+- **`BaseDataFilter`** (`utils/filters/base_filter.py`): implements the complete 7-step filtering pipeline, including shared unit and speciation conversion driven by declarative subclass tables.
+- **`NitrogenFilter`** (`utils/filters/n_filter.py`): declares nitrogen variables, accepted sample fractions, valid speciations (`as N`, `as NO2`, `as NO3`, `of NO3`, `of Organic N`), molar masses, and speciation conversion factors to `mg/L as N`.
+- **`PhosphorusFilter`** (`utils/filters/p_filter.py`): declares phosphorus variables, accepted sample fractions, valid speciations (`as P`, `as PO4`, `of PO4`), molar masses, and speciation conversion factors to `mg/L as P`.
+- **`filter.py`**: joins `MonitoringLocationType` from the matching `locations_<stem>.csv` (resolved via `RunLayout` priority `preprocessed -> raw_compiled -> raw`) onto the observations via `LocationId` before running `BaseDataFilter.apply()`. Accepts either a single `observations_<stem>.csv` or a run/stage directory.
 
 ---
 
-## Filter Reference
+## 7-Step Filtering Pipeline
 
-### 1. Missing Values
-* Checks the columns `ResultValue`, `ResultUnit`, `ResultSampleFraction`, `ResultValueType` and `MethodSpeciation` and removes rows with `None` or `''`.
-* `ResultValue` is all float64 with valid values and NaNs.
-* `ResultUnit` is all valid str except NaN which are float64.
-* `ResultSampleFraction` is all valid str.
-* `ResultValueType` is all valid str except NaN which are float64.
-* `MethodSpeciation` is all valid str except NaN which are float64.
+### 1. Remove Incomplete Records (`remove_incomplete`)
+- Drops rows missing `ResultValue` or `ResultUnit`, **except** rows with `ResultDetectionCondition == "Below Detection/Quantification Limit"` (which are imputed in Step 5).
+- Drops rows missing `ResultSampleFraction` or `ResultValueType`.
 
-### 2. Handles detection limits and zero values
-* Pre-processing step
-* Checks `ResultDetectionCondition`, if 'Below Detection/Quantification Limit' or 0.0, the `ResultValue` field is set to the the value in the `ResultDetectionQuantitationLimitMeasure` field, and the `ResultUnit` field is set to the value in the `ResultDetectionQuantitationLimitUnit` field.
-* Drops anything with `ResultDetectionQuantitationLimitMeasure` that is: 'Not Detected', 'Unable to Measure', 'Not Reported' or 'Detected Not Quantified'  is dropped.
+### 2. Remove Invalid Categories (`remove_invalid_categories`)
+- Drops rows with `ResultStatusID == "rejected"` (case-insensitive).
+- Retains only variable-specific `ResultSampleFraction` values:
+  - Nitrate / Nitrite / Inorganic N: `Filtered`, `Filtered, lab`, `Filtered, field`, `Dissolved`, `Unfiltered`.
+  - Orthophosphate / SRP: `Filtered`, `Filtered, lab`, `Filtered, field`, `Dissolved` (Step 1c moves filtered Total Phosphorus observations into Orthophosphate before filtering).
+  - Total Nitrogen / Total Phosphorus: `Unfiltered`, `Total`.
+  - Organic Nitrogen: `Unfiltered`.
+- Retains only `ResultValueType == "Actual"`.
 
-> NOTE: This is handled differently between the 'P' groups and the 'N' groups.
+### 3. Reduce by Location and Time (`reduce_by_location_and_time`)
+- Requires `MonitoringLocationType` (joined from `locations_<stem>.csv`) and retains strictly `MonitoringLocationType == "River/Stream"`. Unmatched `LocationId` rows are logged and dropped.
+- Parses `ActivityStartDate` and retains strictly **`1980-01-01 <= date <= 2025-12-31`** (configurable via `--start-date` / `--end-date`), logging counts of missing/unparseable, pre-1980, and post-2025 observations separately. Dates are normalized to `YYYY-MM-DD`.
 
-### 3. Check status of measurement
-* Records where `ResultStatusID == 'rejected'` are dropped
-* 'rejected' appears to be no longer ar category, replaced by NaN
+### 4. Convert Units and Speciation (`convert_units_and_speciation`)
+- Validates both `ResultUnit` (allowing `NaN` for below-detection-limit rows) and `ResultDetectionQuantitationLimitUnit` against accepted units: `mg/L`, `ug/L`, `ug/m3`, `ppm`, `ppb`, `umol/L`, `mmol/L`.
+- Validates `MethodSpeciation`: valid speciation is required whenever either `ResultUnit` or `ResultDetectionQuantitationLimitUnit` is a molar unit (`umol/L` or `mmol/L`); `NaN` speciation is allowed only for non-molar units.
+- Converts both `ResultValue` and `ResultDetectionQuantitationLimitMeasure` to **`mg/L`**:
+  - `mg/L`, `ppm`: `× 1`
+  - `ug/L`, `ppb`: `÷ 1,000`
+  - `ug/m3`: `÷ 1,000,000`
+  - `umol/L`: `× MOLAR_MASS / 1,000`
+  - `mmol/L`: `× MOLAR_MASS`
+- Unifies speciation to the target element using the established 3-decimal factors:
+  - Nitrogen → `as N`: `as NO2 × 0.304`; `as NO3` / `of NO3 × 0.225`; `of Organic N × 1.0`.
+  - Phosphorus → `as P`: `as PO4` / `of PO4 × 0.326`.
 
-### 4. Check units
-* Keep only records with `ResultUnit` in 'mg/L', 'ug/L', 'ug/m3', 'ppm', 'ppb', 'umol/L' and 'mmol/L'.
-* After dropping, all values are converted to 'mg/L'
+### 5. Detection-Limit Imputation (`imputation`)
+- Targets rows with `ResultDetectionCondition == "Below Detection/Quantification Limit"` or `ResultValue == 0.0`.
+- When a converted detection limit (`ResultDetectionQuantitationLimitMeasure` and unit) is available, replaces `ResultValue` and `ResultUnit` with the detection limit. For imputed `0.0` rows with an empty `ResultDetectionCondition`, sets `ResultDetectionCondition = "Below Detection/Quantification Limit"` so downstream merging marks them as censored (`<`).
+- When no detection limit is reported, falls back to the station-wise median of reported detection limits (requiring at least `MIN_LIMIT_OBS_FOR_MEDIAN_IMPUTATION = 3` reported limits at that station, setting condition `"Imputed from station median detection limit"`); unrecoverable rows are dropped.
+- Drops rows with invalid detection conditions (`Not Detected`, `Unable to Measure`, `Not Reported`, `Detected Not Quantified`, `Above Detection/Quantification Limit`).
 
-### 5. Check sample fraction
-* Check the `ResultSampleFraction` field
-    * Keep: 'Filtered', 'Filtered, lab', 'Filtered, field', 'Unfiltered', 'Dissolved', 'Total'
-    * Drop: 'Non-Filterable (Particle)', 'Unspecified', 'Suspended'
+### 6. Remove Non-Positive Values (`remove_non_positive`)
+- Keeps strictly `ResultValue > 0.0`.
 
-### 6. Check result type
-* Check the `ResultValueType` field
-    * Keep: 'Actual'
-    * Drop: 'Blank Corrected', 'Calculated', 'Estimated', NaN
-
-### 7. Categorize based on species
-* Check the `MethodSpeciation` field
-    * Keep: 'as N', 'as NO2', 'as NO3', 'as P', 'as PO4'
-    * Drop: 'as Unspecified', NaN
-    * Missing: 'of Organic N', 'of NO3', 'of PO4'??
-* Convert to 'as N'
-    * 'as NO2' x 0.304
-    * 'as NO3' x 0.225
-* Convert to 'as P'
-    * 'as PO4' x 0.326
-
-### 8. Only values > 0
-* Remove anything that is not strictly positive i.e. > 0, in `ResultValue`
-
-### 9. Keep only rivers and streams
-* Drop anything that is not 'River/Stream' in the `MonitoringLocationType` field
-
-### 10. Data range records
-* Drop anything before '1980-01-01' in field `ActivityStartDate`
-
-### 11. Remove outliers
-* Remove outliers based on a threshold e.g. > meadian + 6 * std. dev. or IQR
-* Statistics calculated per station
-* Threshold is a parameter i.e. threshold = 6
-
-## New Filters
-
-Considering that there are operations that are similar, we can simplify the filters and arrange them in a more logical sequence:
-
-### 1. Remove incomplete records
-* Checks the columns `ResultValue`, `ResultUnit`, `ResultSampleFraction`, `ResultValueType` and `MethodSpeciation` and removes records with NaNs.
-    * `ResultValue` is all float64 with valid values and NaNs.
-    * `ResultUnit` is all valid str except NaN which are float64.
-    * `ResultSampleFraction` is all valid str.
-    * `ResultValueType` is all valid str except NaN which are float64.
-    * `MethodSpeciation` is all valid str except NaN which are float64.
-
-### 2. Remove invalid categorical values
-* Drop records with ivalid:
-    * `ResultStatusID`: 'NaN'
-    * `ResultSampleFraction`: 'Non-Filterable (Particle)', 'Unspecified', 'Suspended'
-    * `ResultValueType`: 'Blank Corrected', 'Calculated', 'Estimated', NaN
-
-### 3. Reduce by location and time
-* `MonitoringLocationType` == 'River/Stream'
-* `ActivityStartDate` >= '1980-01-01'
-
-
-### 4. Categorize based on species and convert units
-* Check the `MethodSpeciation` field
-    * Keep: 'as N', 'as NO2', 'as NO3', 'as P', 'as PO4'
-    * Drop: 'as Unspecified', NaN
-    * Missing: 'of Organic N', 'of NO3', 'of PO4'??
-
-* Keep only records with `ResultUnit` in 'mg/L', 'ug/L', 'ug/m3', 'ppm', 'ppb', 'umol/L' and 'mmol/L'.
-* After dropping, all values are converted to 'mg/L' <- depends on species for 'umol' and 'mmol'
-
-* Convert to 'as N'
-    * 'as NO2' x 0.304
-    * 'as NO3' x 0.225
-* Convert to 'as P'
-    * 'as PO4' x 0.326
-
-### 5. Imputation
-* Checks `ResultDetectionCondition`, if 'Below Detection/Quantification Limit' or 0.0, the `ResultValue` field is set to the the value in the `ResultDetectionQuantitationLimitMeasure` field, and the `ResultUnit` field is set to the value in the `ResultDetectionQuantitationLimitUnit` field.
-* Drops anything with `ResultDetectionCondition` that is: 'Not Detected', 'Unable to Measure', 'Not Reported' or 'Detected Not Quantified'  is dropped.
-
-### 6. Remove non-positive values
-* Remove anything that is not > 0 in `ResultValue`
-
-### 7. Handle outliers
-* Remove outliers based on a threshold using IQR.
+### 7. Remove Outliers (`remove_outliers`)
+- Computes per-station `median` and interquartile range (`IQR = Q75 - Q25`) using vectorized pandas groupby transforms and retains `ResultValue <= median + 6 * IQR`.

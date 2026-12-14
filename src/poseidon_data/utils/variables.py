@@ -1,12 +1,15 @@
 """DataStream variables and the merged species built from them.
 
-Shared by `download.py`, `merge_pulls.py`, `filter.py` and `merge.py`. To add a variable, add it to `VARIABLES`,
-to `DOWNLOAD_VARIABLES` if it should be pulled from DataStream, and to a filter in `utils/filters/`.
+Shared by ``download.py``, ``merge_pulls.py``, ``filter.py``, and ``merge.py``. To add a variable,
+add it to ``VARIABLES``, to ``DOWNLOAD_VARIABLES`` if it should be pulled from DataStream, and to
+a filter in ``utils/filters/``.
 """
 
 # {DataStream CharacteristicName: file stem}
 VARIABLES: dict[str, str] = {
-    "Inorganic nitrogen (ammonia, nitrate and nitrite)": "inorganic-nitrogen-ammonia-nitrate-and-nitrite",
+    "Inorganic nitrogen (ammonia, nitrate and nitrite)": (
+        "inorganic-nitrogen-ammonia-nitrate-and-nitrite"
+    ),
     "Inorganic nitrogen (nitrate and nitrite)":          "inorganic-nitrogen-nitrate-and-nitrite",
     "Nitrate":                                           "nitrate",
     "Nitrite":                                           "nitrite",
@@ -32,7 +35,8 @@ DOWNLOAD_VARIABLES: list[str] = [
 
 # {species: [constituent variables]}
 SPECIES: dict[str, list[str]] = {
-    "nitrate":          ["Nitrate", "Nitrite", "Inorganic nitrogen (nitrate and nitrite)"],  # Only case of merger
+    # Nitrate is the only multi-constituent species
+    "nitrate":          ["Nitrate", "Nitrite", "Inorganic nitrogen (nitrate and nitrite)"],
     "total-nitrogen":   ["Total Nitrogen, mixed forms"],
     "total-phosphorus": ["Total Phosphorus, mixed forms"],
     "orthophosphate":   ["Orthophosphate"],
@@ -40,5 +44,5 @@ SPECIES: dict[str, list[str]] = {
 
 
 def legacy_name(variable: str) -> str:
-    """Name used in the file names of older DataStream pulls (e.g. 'Total_Nitrogen,_mixed_forms')."""
+    """Legacy pull filename token (e.g. 'Total_Nitrogen,_mixed_forms')."""
     return variable.replace(" ", "_")

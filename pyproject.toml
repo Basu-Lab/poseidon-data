@@ -28,6 +28,7 @@ dependencies = [
 ]
 
 [project.scripts]
+poseidon = "poseidon_data.cli:main"
 1-download = "poseidon_data.download:main"
 2-filter = "poseidon_data.filter:main"
 3-merge = "poseidon_data.merge:main"

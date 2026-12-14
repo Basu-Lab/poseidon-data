@@ -1,12 +1,8 @@
 # poseidon-data
 
-Pipeline to build daily nitrogen and phosphorus concentration and load series for Canadian rivers. It downloads
-water-quality (WQ) observations from the [DataStream](https://datastream.org) API, filters and merges them into
-daily concentration series, co-locates WQ stations with HYDAT streamflow (Q) gauges, and estimates daily and annual
-loads with WRTDS and WRTDS-Kalman.
+Pipeline to build daily nitrogen and phosphorus concentration and load series for Canadian rivers (1980–2025). It downloads water-quality (WQ) observations from the [DataStream](https://datastream.org) API, filters and merges them into daily concentration series, co-locates WQ stations with unregulated HYDAT streamflow (Q) gauges, and estimates daily, monthly, and annual loads with WRTDS and WRTDS-Kalman.
 
-Species: `nitrate` (nitrate + nitrite), `total-nitrogen`, `total-phosphorus` and `orthophosphate`, all in mg/L
-"as N" or "as P".
+Species: `nitrate` (nitrate + nitrite), `total-nitrogen`, `total-phosphorus`, and `orthophosphate`, all in mg/L "as N" or "as P".
 
 ## Installation
 
@@ -22,43 +18,46 @@ Copy `.env.example` to `.env` at the repository root and fill in:
 
 | Variable | Used by | Description |
 |----------|---------|-------------|
-| `API_KEY` | `1-download` | DataStream API key ([request form](https://docs.google.com/forms/d/1SjPVeblz2QFaghpiBZPZKOVNKXgw5UMnAtJLJS1tQYI)) |
-| `EXTERNAL_DATA_DIR` | co-location (steps 5–6) | Folder holding the external datasets below |
+| `API_KEY` | `poseidon download` / `1-download` | DataStream API key ([request form](https://docs.google.com/forms/d/1SjPVeblz2QFaghpiBZPZKOVNKXgw5UMnAtJLJS1tQYI)) |
+| `EXTERNAL_DATA_DIR` | co-location & publication (steps 5–6, 9) | Folder holding the external datasets below |
+| `PATH_STREAMFLOW_NC` | `poseidon create-timeseries` (step 7, optional) | Default xarray NetCDF streamflow dataset (`q_cms`, `gauge_id`) |
 
 External datasets (not included), expected under `EXTERNAL_DATA_DIR`:
 
 ```
 EXTERNAL_DATA_DIR/
-├── HYDAT/polygons/HYDAT_Stations.geojson    # HYDAT streamflow stations
+├── HYDAT/polygons/HYDAT_Stations.geojson    # HYDAT streamflow stations (with `regulated` field)
 ├── GEOGLOWSv2/streams/streams_<VPU>.gpkg    # GEOGLOWS v2 stream network
 └── HydroRIVERS/HydroRIVERS_v10_ar.shp       # HydroRIVERS v1.0, Arctic region
 ```
 
-Basin co-location delineates watersheds with [`delineator`](https://pypi.org/project/delineator/), which downloads
-its MERIT-Hydro data (~16 GB) on first use.
+Basin co-location delineates watersheds with [`delineator`](https://pypi.org/project/delineator/), which downloads its MERIT-Hydro data (~16 GB) on first use.
 
 ## Pipeline
 
-Steps are standalone CLI scripts, run in order. Steps 1–3 are installed as commands; the others are run by path
-(e.g. `uv run python src/poseidon_data/run_wrtds.py ...`). Every script prints its options with `--help`.
+All pipeline steps are available under the unified **`poseidon`** CLI (legacy aliases `1-download`, `2-filter`, `3-merge` remain installed). Every subcommand prints its options with `--help`.
 
 | # | Command | Output |
 |---|---------|--------|
-| 1 | `uv run 1-download [--full-pull]` | `data/<date>/raw/{observations,locations,metadata}_<variable>.csv` |
-| 1b | `uv run python -m poseidon_data.merge_pulls data/ --run-date <D>` | `data/consolidated/<D>/raw_compiled/` (all pulls, deduplicated) |
-| 1c | `uv run python -m poseidon_data.preprocessing.tp <raw_dir>` | `preprocessed/` (filtered-fraction TP moved to orthophosphate) |
-| 2 | `uv run 2-filter <raw_dir>/observations_<variable>.csv` | `filtered/observations_<variable>.csv`, `stats_<variable>.json` |
-| 3 | `uv run 3-merge <filtered_dir>` | `merged/daily-concentration_<species>.json`, `stats_<species>.json` |
-| 4 | `build_geojson_from_merged.py <merged_dir>` | `gis/station-locations_wq.geojson` |
-| 5a | `basin_co-location.py <gis_dir>` | `gis/colocation-map_basin.json` (+ report and cached basins) |
-| 5b | `river_co-location.py <gis_dir>` | `gis/colocation-map_river.json` |
-| 6 | `build_geojson_from_map.py <map.json>` | `colocated-stations_wq-q.geojson` next to the map |
-| 7 | `create_timeseries.py <daily-concentration_X.json> -m <map> -q <q.nc>` | `timeseries/<species>/<wq_id>.csv` |
-| 8 | `run_wrtds.py <timeseries/<species>>` | `results/<species>/<wq_id>.csv`, `results/summary_<species>.{json,csv}` |
-| 9 | `build_publication.py <run_dir>` | `publication/`: `results/` (accepted stations without rejected years, `monthly_loads.csv` with `days_missing_pred` and `days_missing_flow`), `observations.csv`, `sources.csv`, `locations.csv` |
+| 1 | `uv run poseidon download [--full-pull] [--resume]` | `data/<date>/raw/{observations,locations,metadata}_<var>.csv`, `manifest.json` |
+| 1b | `uv run poseidon merge-pulls data/ --run-date <D>` | `data/consolidated/<D>/raw_compiled/` (DOI-level replacement, retired DOIs retained) |
+| 1c | `uv run poseidon preprocess <run_or_raw_dir>` | `preprocessed/` (filtered-fraction TP moved to orthophosphate) |
+| 2 | `uv run poseidon filter <csv_or_run_dir>` | `filtered/observations_<var>.csv`, `stats_<var>.json` |
+| 3 | `uv run poseidon merge <filtered_or_run_dir>` | `merged/daily-concentration_<species>.json`, `stats_<species>.json` |
+| 4 | `uv run poseidon build-wq-geojson <merged_or_run_dir>` | `gis/station-locations_wq.geojson` |
+| 5a | `uv run poseidon colocate-basin <gis_dir>` | `gis/colocation-map_basin.json`, `colocation-report_basin.{csv,txt}`, `basins/{wq,q}/` |
+| 5b | `uv run poseidon colocate-river <gis_dir>` | `gis/colocation-map_river.json` |
+| 5c | `uv run poseidon harmonize-colocation compare\|apply <gis_dir>` | `gis/plots/conflicts.csv` (+ review maps) → `gis/colocation-map_final.json` |
+| 6 | `uv run poseidon build-map-geojson <map.json>` | `colocated-stations_wq-q.geojson` next to the map |
+| 7 | `uv run poseidon create-timeseries <merged_json_or_dir> [-m <map>] [-q <q.nc>]` | `timeseries/<species>/<wq_id>.csv` |
+| 8 | `uv run poseidon run-wrtds <timeseries_path> [-w N]` | `results/<species>/<wq_id>.csv`, `results/summary_<species>.{json,csv}` |
+| 9 | `uv run poseidon build-publication <run_dir> [--overwrite]` | `publication/`: `results/` (`monthly_loads.csv`, accepted summaries/daily series), `observations.csv`, `sources.csv`, `locations.csv` |
 
-The basin (5a) and river (5b) maps are harmonized into `gis/colocation-map_final.json` in
-`notebooks/compare_colocation.ipynb`; steps 7 and 8 use that final map. Outputs are written relative to the input path, so all steps of a run share one folder:
+Convenience multi-step pipelines:
+- `uv run poseidon run-wq <run_dir>` runs steps **1c → 2 → 3 → 4**.
+- `uv run poseidon run-loads <run_dir> [-q <q.nc>] [-w N] [--overwrite]` runs steps **7 → 8 → 9**.
+
+All steps of a run share one folder layout (`RunLayout`):
 
 ```
 data/consolidated/<date>/
@@ -69,39 +68,29 @@ data/consolidated/<date>/
 
 ### Methods in brief
 
-- **Filtering** (step 2): drops incomplete and rejected records, invalid sample fractions, non-river sites and data
-  before 1980; converts units and speciation to mg/L as N/P; imputes values below the detection limit; removes
-  non-positive values and outliers above the station median + 6·IQR. See [docs/1_Filtering.md](docs/1_Filtering.md).
-- **Merging** (step 3): daily median per variable, nitrate + nitrite combination, and station gates of at least 30
-  observations, 30 of them above the detection limit. See [docs/2_Merging.md](docs/2_Merging.md).
-- **Co-location** (step 5): each WQ station is paired with the closest HYDAT station within 5 km that lies on the
-  same river segment (GEOGLOWS v2, falling back to HydroRIVERS) or whose basin overlaps by >= 95% in both directions.
-- **Loads** (step 8): WRTDS (windows 7 yr / 2 ln Q / 0.5 season) and WRTDS-K (rho = 0.9). Fits with
-  |flux bias| > 10% are rejected (the SD ratio is reported as a metric only). Years where the annual mean WRTDS-K
-  concentration reaches the maximum observed concentration are listed in `years_rejected` and get no load. Step 9
-  removes the rejected years from the published series.
-- **Monthly and annual loads** (steps 8–9): WRTDS gives no prediction where a grid node has too few samples even
-  after the windows expand (often at extreme flows), and these days are not extrapolated. A month gets a load only
-  when it has > 10 days of valid load predictions (and streamflow), scaled from the available days
-  (`mean(Load) * days_in_month`); months with <= 10 valid days are omitted from `results/monthly_loads.csv`. An
-  annual load is computed only for non-rejected years with > 9 valid months, scaled from the available monthly loads
-  (`mean(monthly_load) * 12`). `days_missing_pred` (all days without a load prediction, including days missing flow)
-  and `days_missing_flow` (days without streamflow) are reported per month in `results/monthly_loads.csv` and per
-  year as `years_incomplete` and `annual_days_missing_flow` dicts in the summary JSON.
+- **Downloads & consolidation** (steps 1–1b): state-based incremental sync via `manifest.json` (diffing `Version`, `PublishedTimestamp`, and failed/partial retries). Raw pulls remain unfiltered across all water bodies and years. `merge-pulls` performs **DOI-level replacement** (newest complete pull wins per DOI) so regenerated DataStream observation IDs never create duplicates, while retaining retired DOIs.
+- **Filtering** (step 2): joins `MonitoringLocationType` from `locations_<var>.csv` to keep strictly `River/Stream`; restricts dates to **`1980-01-01`..`2025-12-31`**; converts units (including `umol/L` and `mmol/L`) and speciation to mg/L as N/P; imputes censored and zero values (marking imputed zeros as censored); removes non-positive values and outliers above station median + 6·IQR. See [docs/1_Filtering.md](docs/1_Filtering.md).
+- **Merging** (step 3): vectorized daily median per variable, 3-tier nitrate + nitrite combination, embedded daily provenance (`num_samples`, `detection_limit_mg_L`, `combination_method`, `dois`), and station gates of at least 30 observations with at least 30 above the detection limit. See [docs/2_Merging.md](docs/2_Merging.md).
+- **Co-location** (step 5): filters HYDAT to **unregulated gauges only** (`regulated == False`, excluding regulated and unknown gauges). Pairs each WQ station with the closest unregulated HYDAT gauge within 5 km on the same river segment (GEOGLOWS v2, falling back to HydroRIVERS) or whose watershed overlaps by >= 95% in both directions. Conflicts are reviewed and harmonized into `gis/colocation-map_final.json` via `poseidon harmonize-colocation`.
+- **Loads** (steps 8–9): WRTDS (windows 7 yr / 2 ln Q / 0.5 season) and WRTDS-K (rho = 0.9). Fits with `|flux bias| > 10%` are rejected; years where annual mean `ConcKalman >= max observed Conc` are listed in `years_rejected` and stripped in step 9. Monthly loads require > 10 valid days (`mean(Load) * days_in_month`); annual loads require > 9 valid months (`mean(monthly_load) * 12`). Step 9 runs automated post-build integrity checks (temporal bounds, non-null invariants, referential integrity, and unregulated HYDAT compliance).
+
+## Testing & Linting
+
+```bash
+uv run pytest
+uv run ruff check src/ tests/
+```
 
 ## Repository contents
 
-- `src/poseidon_data/`: pipeline scripts; shared code in `utils/` (filters, variable definitions, spatial helpers).
-- `src/poseidon_data/legacy/`: the original filter and merge scripts, kept for reference (not used by the pipeline).
+- `src/poseidon_data/`: pipeline scripts, unified CLI (`cli.py`), and shared helpers in `utils/` (`config.py`, `layout.py`, `logger.py`, `paths.py`, `pulls.py`, `solutes.py`, `spatial.py`, `variables.py`, `filters/`).
+- `src/poseidon_data/legacy/`: original filter and merge scripts, kept for reference.
+- `tests/`: synthetic unit test suite covering all pipeline stages.
 - `docs/`: filtering and merging documentation.
-
-The Zenodo archive also contains the `data/` outputs and the `notebooks/` used for harmonizing the co-location maps,
-post-processing the WRTDS results and producing the figures. Neither is tracked in git.
 
 ## Credits
 
-Maintainer: Manuel Álvarez Chaves. Original download, filter and merge scripts by Juliane Mai and Meghan McLeod
-(DataStream).
+Maintainer: Manuel Álvarez Chaves. Original download, filter and merge scripts by Juliane Mai and Meghan McLeod (DataStream).
 
 ## License
 

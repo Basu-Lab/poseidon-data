@@ -1,52 +1,42 @@
 # DataStream Data Merging
 
-This document describes the final merging and aggregation step of the DataStream water quality pipeline.
-This process is applied to the **filtered** 'observations' files. It aggregates daily records, merges distinct constituent variables into overarching chemical species, and applies station-level quality gates before exporting final JSON time series.
+This document describes Step 3 of the `poseidon-data` pipeline (`poseidon merge` / `3-merge`, implemented in `src/poseidon_data/merge.py` and `src/poseidon_data/utils/solutes.py`).
 
-## Overview
-
-To create unified time series for analysis, the merging logic bridges the gap between individual DataStream variables and standard chemical species:
-
-* **Species Definition**: Overarching categories (e.g., `nitrate`, `total-phosphorus`) mapped to one or more individual DataStream variables (constituents).
-* **Daily Aggregation**: Handling cases where a station has multiple sensor readings or samples on the exact same date.
-* **Station Quality Gates**: Ensuring only stations with sufficient historical data coverage are retained for final analysis.
-
-> 📌 **Metadata Note:** The logic implemented here is maintained in `3_merge_filtered_data.py`. Station metadata is pulled from the `raw/locations_<var>.csv` sibling files to append coordinates to the final JSON.
+It collapses filtered per-variable observations into daily medians, combines constituent variables into chemical species (`nitrate`, `total-nitrogen`, `total-phosphorus`, `orthophosphate`), applies station-level quality gates, and writes strictly valid JSON time series with embedded daily provenance into `<run_dir>/merged/`.
 
 ---
 
 ## Merge Pipeline Reference
 
-### 1. Input & Station Grouping
-* Loads the filtered `.csv` observations for all constituent variables mapping to a target species.
-* Builds a unified station metadata dictionary (Name, Latitude, Longitude, CRS) matching `LocationId`s across all loaded variables.
-* Groups all observations strictly by `LocationId`.
+### 1. Input & Station Metadata Lookup
+- Loads filtered CSVs from `<run_dir>/filtered/observations_<stem>.csv` for all available constituents of each species.
+- Loads and deduplicates station metadata (`Name`, `Latitude`, `Longitude`, `HorizontalCoordinateReferenceSystem`) via `RunLayout` priority: `preprocessed -> raw_compiled -> raw`.
 
-### 2. Daily Median Collapse
-* For each distinct constituent variable at a given station, observations occurring on the exact same date are collapsed into a single daily value.
-* **Value**: The daily value is calculated as the **median** of the day's records.
-* **Remarks (Detection Limits)**: Evaluates the `ResultDetectionCondition` of the day's records. If **any** observation that day was at or below the detection limit (e.g., "Imputed from station median detection limit", "Below Detection/Quantification Limit"), the merged daily remark is flagged as `<`. Otherwise, it uses the remark of the observation closest to the calculated median.
+### 2. Vectorized Daily Collapse (`utils.solutes.collapse_variable_daily`)
+- Groups filtered observations by `(LocationId, ActivityStartDate)` per constituent variable:
+  - **`val`**: daily median concentration (mg/L).
+  - **`remark`**: `"<"` if **any** sample on that day has a `ResultDetectionCondition` in `BELOW_LIMIT_CONDITIONS`; otherwise `""`.
+  - **`num_samples`**: number of filtered observations collapsed into that day.
+  - **`detection_limit_mg_L`**: median of reported detection limits on that day (`null` if none).
+  - **`dois`**: sorted list of unique contributing dataset DOIs for that station-day.
 
-### 3. Solute Combination
-* Combines distinct variable time series into a single overarching species time series per day.
-* **Standard Species** (e.g., Total Phosphorus, Orthophosphate): 
-    * Directly passes the single daily constituent value through.
-* **Nitrate Species** (Complex Merger):
-    * **Priority 1**: If "Inorganic nitrogen (nitrate and nitrite)" is present for that date, it is used directly.
-    * **Priority 2**: If both "Nitrate" and "Nitrite" are present, their values are summed. If either constituent had a `<` remark, the summed value inherits the `<` remark.
-    * **Priority 3**: If only "Nitrate" is present, it is used alone (a warning is logged).
-    * **Discard**: If only "Nitrite" is present with no Nitrate, the date is discarded.
+### 3. Solute Combination (`utils.solutes.combine_species_daily`)
+- **Single-variable species** (`total-nitrogen`, `total-phosphorus`, `orthophosphate`):
+  - Passed through directly with `combination_method` set to `"single sample"` (`num_samples == 1`) or `"daily median"` (`num_samples > 1`).
+- **`nitrate`** (3-tier precedence per station-day):
+  1. **Inorganic nitrogen (nitrate and nitrite)** present → used directly (`combination_method = "inorganic nitrogen"`).
+  2. **Nitrate + Nitrite** both present → concentrations are summed, `num_samples` is summed, available detection limits are summed (`min_count=1`), DOIs are unioned, and `remark` is `"<"` if either constituent is censored (`combination_method = "nitrate + nitrite"`).
+  3. **Nitrate only** (Nitrite missing) → used alone (`combination_method = "nitrate only"`); aggregate station-date count is logged (individual dates behind `--verbose`).
+  4. **Nitrite only** → discarded.
 
 ### 4. Station Quality Gates
-Once a continuous, combined daily time series is built for a station, it must pass three strict thresholds to be included in the final dataset:
+Each station must pass all three gates to be retained:
+1. **`MIN_OBS = 30`**: at least 30 combined daily observations.
+2. **`MIN_OBS_ABOVE_LIMIT = 30`**: at least 30 uncensored (`remark != "<"`) daily observations.
+3. **`MIN_YEARS_WITH_OBS = 0`**: when `> 0`, requires at least `MIN_YEARS_WITH_OBS` distinct calendar years (`n_years >= MIN_YEARS_WITH_OBS`).
 
-* **Gate 1: Minimum Observations**
-    * The station must have at least `30` total daily observations across its combined time series.
-* **Gate 2: Observations Above Limit**
-    * The station must have at least `30` observations that are strictly **above** the detection limit (i.e., observations where the remark is NOT `<`).
-* **Gate 3: Minimum Years**
-    * The station must span more than `0` distinct calendar years of observations (configurable threshold `MIN_YEARS_WITH_OBS`).
-
-### 5. Output and Tracking
-* Stations passing all quality gates are written to a final, structured JSON: `merged/daily-concentration_<species>.json`.
-* A tracking file `merged/stats_<species>.json` is generated to log the total number of observations and stations retained at each phase of the pipeline.
+### 5. Output Schema
+Outputs are written with `allow_nan=False` (missing metadata or detection limits serialized as JSON `null`):
+- `merged/daily-concentration_<species>.json`: keyed by `location_id`, containing station metadata (`name`, `latitude`, `longitude`, `crs`, `species`, `data_obs_median`) and `data_obs[YYYY-MM-DD]` entries with `val`, `remark`, `num_samples`, `detection_limit_mg_L`, `combination_method`, and `dois`.
+- `merged/stats_<species>.json`: station and observation counts at each stage of the merge.
+- `merged/report.log`: full run log via `ReportLogger`.
