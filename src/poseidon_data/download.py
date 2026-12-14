@@ -66,6 +66,7 @@ load_dotenv()
 LOCATION_PAGE_SIZES: tuple[int, ...] = (5000, 1000, 250)
 YEAR_PAGE_SIZES: tuple[int, ...] = (1000, 250)
 STAGING_CHUNK_ROWS: int = 50_000
+RETRY_BACKOFF_SECONDS: float = 2.0
 
 
 @dataclass
@@ -329,10 +330,14 @@ def _fetch_with_page_sizes(
     fetch_obs: Callable[[dict[str, Any]], Iterable[dict[str, Any]]],
     odata_filter: str,
     page_sizes: tuple[int, ...],
+    *,
+    retry_backoff: float = RETRY_BACKOFF_SECONDS,
 ) -> tuple[list[dict[str, Any]] | None, Exception | None]:
     """Fetch all records for ``odata_filter``, stepping down ``$top`` on 413/Timeout."""
     last_error: Exception | None = None
-    for top in page_sizes:
+    for attempt, top in enumerate(page_sizes):
+        if attempt > 0 and retry_backoff > 0:
+            time.sleep(retry_backoff * (2 ** (attempt - 1)))
         try:
             records = list(fetch_obs({"$top": top, "$filter": odata_filter}))
             return records, None
@@ -351,6 +356,7 @@ def download_doi_observations(
     end_year: int,
     logger: ReportLogger,
     fetch_obs: Callable[[dict[str, Any]], Iterable[dict[str, Any]]] = observations,
+    retry_backoff: float = RETRY_BACKOFF_SECONDS,
 ) -> tuple[int, list[dict[str, Any]]]:
     """Download all observations for a single DOI into ``staging_path``.
 
@@ -370,7 +376,9 @@ def download_doi_observations(
 
     if not location_ids:
         doi_filt = f"CharacteristicName eq '{variable}' and DOI eq '{doi}'"
-        records, err = _fetch_with_page_sizes(fetch_obs, doi_filt, LOCATION_PAGE_SIZES)
+        records, err = _fetch_with_page_sizes(
+            fetch_obs, doi_filt, LOCATION_PAGE_SIZES, retry_backoff=retry_backoff
+        )
         if err is not None:
             logger.error(f"Failed DOI-level fallback for DOI '{doi}': {err}")
             failed_chunks.append({"location_id": None, "year": None, "error": str(err)})
@@ -384,7 +392,9 @@ def download_doi_observations(
             f"CharacteristicName eq '{variable}' and "
             f"DOI eq '{doi}'"
         )
-        records, err = _fetch_with_page_sizes(fetch_obs, loc_filt, LOCATION_PAGE_SIZES)
+        records, err = _fetch_with_page_sizes(
+            fetch_obs, loc_filt, LOCATION_PAGE_SIZES, retry_backoff=retry_backoff
+        )
         if err is None:
             if records:
                 total_rows += writer.write(pd.DataFrame(records))
@@ -399,7 +409,7 @@ def download_doi_observations(
         for year in range(start_year, end_year + 1):
             year_filt = f"{loc_filt} and ActivityStartYear eq {year}"
             year_records, year_err = _fetch_with_page_sizes(
-                fetch_obs, year_filt, YEAR_PAGE_SIZES
+                fetch_obs, year_filt, YEAR_PAGE_SIZES, retry_backoff=retry_backoff
             )
             if year_err is not None:
                 logger.error(
@@ -498,6 +508,7 @@ def run_download(
     fetch_metadata: Callable[[dict[str, Any]], Iterable[dict[str, Any]]] = metadata,
     fetch_locations: Callable[[dict[str, Any]], Iterable[dict[str, Any]]] = locations,
     fetch_observations: Callable[[dict[str, Any]], Iterable[dict[str, Any]]] = observations,
+    retry_backoff: float = RETRY_BACKOFF_SECONDS,
     show_progress: bool = True,
 ) -> dict[str, Any]:
     """Execute a full, incremental, or resumed DataStream download."""
@@ -661,7 +672,12 @@ def run_download(
 
             # 3. Download observations per DOI via per-DOI staging CSV
             path_observations = path_output / f"observations_{stem}.csv"
-            if resume:
+            if not resume and path_observations.is_file():
+                path_observations.unlink()
+                logger.info(
+                    f"Removed existing '{path_observations.name}' for fresh (non-resume) run."
+                )
+            elif resume:
                 partial_retries = {
                     doi
                     for doi in diff.to_download
@@ -704,6 +720,7 @@ def run_download(
                         end_year=end_year,
                         logger=logger,
                         fetch_obs=fetch_observations,
+                        retry_backoff=retry_backoff,
                     )
 
                     if num_obs > 0:

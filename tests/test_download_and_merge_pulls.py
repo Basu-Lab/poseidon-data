@@ -186,6 +186,7 @@ class TestDownloadStateAndChunking:
                 end_year=2021,
                 logger=logger,
                 fetch_obs=fake_fetch,
+                retry_backoff=0.0,
             )
 
         assert num_rows == 3
@@ -262,6 +263,7 @@ class TestDownloadStateAndChunking:
             fetch_metadata=lambda p: meta_v2,
             fetch_locations=lambda p: locs_v2,
             fetch_observations=fetch_obs_v2,
+            retry_backoff=0.0,
             show_progress=False,
         )
         assert m2_part["variables"]["nitrate"]["status"] == "incomplete"
@@ -293,6 +295,22 @@ class TestDownloadStateAndChunking:
 
         df_obs2 = pd.read_csv(tmp_path / "2026-11-01" / "raw" / "observations_nitrate.csv")
         assert sorted(df_obs2["Id"].tolist()) == [901, 902]
+
+        # Re-running same day WITHOUT --resume must overwrite, not append duplicates
+        download.run_download(
+            data_dir=tmp_path,
+            run_date="2026-11-01",
+            variables=["Nitrate"],
+            full_pull=True,
+            resume=False,
+            fetch_metadata=lambda p: meta_v2,
+            fetch_locations=lambda p: locs_v2,
+            fetch_observations=fetch_obs_from(obs_v2),
+            retry_backoff=0.0,
+            show_progress=False,
+        )
+        df_obs2_fresh = pd.read_csv(tmp_path / "2026-11-01" / "raw" / "observations_nitrate.csv")
+        assert sorted(df_obs2_fresh["Id"].tolist()) == [901, 902]
 
     def test_missing_api_key_exits_nonzero(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("API_KEY", raising=False)
