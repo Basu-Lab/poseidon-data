@@ -3,44 +3,121 @@
 Background
 ----------
 In DataStream, certain observations are categorized under 'Total Phosphorus, mixed forms'
-with filtered/dissolved sample fractions ('Filtered', 'Filtered, lab', 'Filtered, field', 'Dissolved').
-Because Total Phosphorus represents unfiltered whole-water samples, the subsequent filtering step
-(2-filter) discards filtered fractions for TP. Chemically, these filtered observations belong to
-dissolved phosphorus / Orthophosphate.
+with filtered/dissolved sample fractions ('Filtered', 'Filtered, lab', 'Filtered, field',
+'Dissolved'). Because Total Phosphorus represents unfiltered whole-water samples, the
+subsequent filtering step (``2-filter``) discards filtered fractions for TP. Chemically,
+these filtered observations belong to dissolved phosphorus / Orthophosphate.
 
-This script extracts those filtered observations, reassigns their CharacteristicName to
-'Orthophosphate', and moves them from the Total Phosphorus dataset to the Orthophosphate dataset.
+This script extracts those filtered observations, reassigns their ``CharacteristicName``
+to ``'Orthophosphate'``, and moves them from the Total Phosphorus dataset to the
+Orthophosphate dataset.
 
 Non-destructive Guarantee
 -------------------------
-The input files in the `raw/` directory are NEVER modified. All results (updated observations,
-locations, and metadata) are written to a separate output directory (e.g., `data/<date>/preprocessed/`).
+The input files in ``raw/`` or ``raw_compiled/`` are NEVER modified. All results
+(updated observations, locations, and metadata) are written to a separate output
+directory (default: sibling ``preprocessed/``).
 
 Usage
 -----
-    python -m poseidon_data.preprocessing.tp <path_to_raw_dir> [--output-dir <path>]
+    uv run python -m poseidon_data.preprocessing.tp <path_to_raw_or_run_dir> [--output-dir <path>]
 
 Example
 -------
-    python -m poseidon_data.preprocessing.tp data/2026-08-31/raw/
+    uv run python -m poseidon_data.preprocessing.tp data/consolidated/2026-12-14/raw_compiled/
 """
 
 import argparse
 import shutil
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
 from poseidon_data.utils.filters.p_filter import PhosphorusFilter
+from poseidon_data.utils.layout import RunLayout
 from poseidon_data.utils.logger import ReportLogger
+from poseidon_data.utils.variables import VARIABLES
 
-# Target constituents
-STEM_TP = "total-phosphorus-mixed-forms"
-STEM_OP = "orthophosphate"
+# Target constituents (derived from single source of truth in utils/variables.py)
+VAR_TP = "Total Phosphorus, mixed forms"
+VAR_OP = "Orthophosphate"
+STEM_TP = VARIABLES[VAR_TP]
+STEM_OP = VARIABLES[VAR_OP]
 
 # Filtered fractions that should be moved from TP to OP
-FILTERED_FRACTIONS = PhosphorusFilter.ACCEPTED_FRACTIONS_BY_VARIABLE["Orthophosphate"]
+FILTERED_FRACTIONS = PhosphorusFilter.ACCEPTED_FRACTIONS_BY_VARIABLE[VAR_OP]
+
+
+def _merge_auxiliary_table(
+    *,
+    path_tp: Path,
+    path_op: Path,
+    output_dir: Path,
+    moved_keys: set[str],
+    key_col: str,
+    label: str,
+    logger: ReportLogger,
+) -> int:
+    """Propagate TP locations or metadata for moved observations into OP."""
+    n_added = 0
+    tp_exists = path_tp.is_file()
+    op_exists = path_op.is_file()
+
+    if tp_exists and op_exists:
+        df_tp = pd.read_csv(path_tp, low_memory=False)
+        df_op = pd.read_csv(path_op, low_memory=False)
+
+        df_tp.to_csv(output_dir / path_tp.name, index=False)
+
+        existing_op_keys = {
+            str(v).strip()
+            for v in df_op[key_col].dropna().unique()
+            if str(v).strip()
+        }
+        missing_keys = moved_keys - existing_op_keys
+
+        if missing_keys:
+            tp_key_str = df_tp[key_col].astype("string").str.strip()
+            rows_to_add = (
+                df_tp.loc[tp_key_str.isin(missing_keys)]
+                .drop_duplicates(subset=[key_col])
+                .copy()
+            )
+            n_added = len(rows_to_add)
+            df_op_updated = pd.concat([df_op, rows_to_add], ignore_index=True)
+            logger.info(
+                f"Appended {n_added:,} missing {label} record(s) from TP into OP {label}."
+            )
+        else:
+            df_op_updated = df_op.copy()
+            logger.info(f"No missing {label} records to append to OP {label}.")
+
+        df_op_updated.to_csv(output_dir / path_op.name, index=False)
+        logger.info(f"Saved {len(df_op_updated):,} OP {label} record(s) to: {path_op.name}")
+    elif tp_exists:
+        df_tp = pd.read_csv(path_tp, low_memory=False)
+        df_tp.to_csv(output_dir / path_tp.name, index=False)
+        if moved_keys and key_col in df_tp.columns:
+            tp_key_str = df_tp[key_col].astype("string").str.strip()
+            rows_to_add = (
+                df_tp.loc[tp_key_str.isin(moved_keys)]
+                .drop_duplicates(subset=[key_col])
+                .copy()
+            )
+            n_added = len(rows_to_add)
+            if n_added > 0:
+                rows_to_add.to_csv(output_dir / path_op.name, index=False)
+                logger.info(
+                    f"Created {path_op.name} with {n_added:,} moved {label} record(s) from TP."
+                )
+    elif op_exists:
+        shutil.copy2(path_op, output_dir / path_op.name)
+        logger.info(f"Copied existing OP {label} file: {path_op.name}")
+
+    return n_added
 
 
 def reassign_tp_to_op(
@@ -49,8 +126,8 @@ def reassign_tp_to_op(
     copy_all: bool = False,
     verbose: bool = False,
     logger: ReportLogger | None = None,
-) -> dict:
-    """Reassign filtered TP observations, locations, and metadata into OP in a new output directory."""
+) -> dict[str, Any]:
+    """Reassign filtered TP observations, locations, and metadata into OP."""
     raw_dir = Path(raw_dir)
     output_dir = Path(output_dir)
 
@@ -58,175 +135,178 @@ def reassign_tp_to_op(
         raise FileNotFoundError(f"Raw directory '{raw_dir}' does not exist.")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    if logger is None:
-        logger = ReportLogger(output_dir)
+    logger_ctx = nullcontext(logger) if logger is not None else ReportLogger(output_dir)
 
-    logger.info("=" * 70)
-    logger.info("PREPROCESSING: Reassign Filtered Total Phosphorus to Orthophosphate")
-    logger.info(f"Input Raw Directory:       {raw_dir}")
-    logger.info(f"Output Preprocessed Dir:   {output_dir}")
-    logger.info("=" * 70)
+    with logger_ctx as active_logger:
+        active_logger.info("=" * 70)
+        active_logger.info("PREPROCESSING: Reassign Filtered Total Phosphorus to Orthophosphate")
+        active_logger.info(f"Input Raw Directory:       {raw_dir}")
+        active_logger.info(f"Output Preprocessed Dir:   {output_dir}")
+        active_logger.info("=" * 70)
 
-    # File paths in raw
-    path_tp_obs = raw_dir / f"observations_{STEM_TP}.csv"
-    path_op_obs = raw_dir / f"observations_{STEM_OP}.csv"
-    path_tp_loc = raw_dir / f"locations_{STEM_TP}.csv"
-    path_op_loc = raw_dir / f"locations_{STEM_OP}.csv"
-    path_tp_meta = raw_dir / f"metadata_{STEM_TP}.csv"
-    path_op_meta = raw_dir / f"metadata_{STEM_OP}.csv"
+        path_tp_obs = raw_dir / f"observations_{STEM_TP}.csv"
+        path_op_obs = raw_dir / f"observations_{STEM_OP}.csv"
+        path_tp_loc = raw_dir / f"locations_{STEM_TP}.csv"
+        path_op_loc = raw_dir / f"locations_{STEM_OP}.csv"
+        path_tp_meta = raw_dir / f"metadata_{STEM_TP}.csv"
+        path_op_meta = raw_dir / f"metadata_{STEM_OP}.csv"
 
-    if not path_tp_obs.exists():
-        raise FileNotFoundError(f"Missing required file: {path_tp_obs}")
-    if not path_op_obs.exists():
-        raise FileNotFoundError(f"Missing required file: {path_op_obs}")
+        if not path_tp_obs.is_file():
+            raise FileNotFoundError(f"Missing required file: {path_tp_obs}")
+        if not path_op_obs.is_file():
+            raise FileNotFoundError(f"Missing required file: {path_op_obs}")
 
-    # 1. Process Observations
-    logger.info("Loading observation files...")
-    df_tp_obs = pd.read_csv(path_tp_obs, low_memory=False)
-    df_op_obs = pd.read_csv(path_op_obs, low_memory=False)
+        # 1. Process Observations
+        active_logger.info("Loading observation files...")
+        df_tp_obs = pd.read_csv(path_tp_obs, low_memory=False)
+        df_op_obs = pd.read_csv(path_op_obs, low_memory=False)
 
-    n_tp_raw = len(df_tp_obs)
-    n_op_raw = len(df_op_obs)
-    logger.info(f"Loaded {n_tp_raw:,} raw TP observations.")
-    logger.info(f"Loaded {n_op_raw:,} raw OP observations.")
+        n_tp_raw = len(df_tp_obs)
+        n_op_raw = len(df_op_obs)
+        active_logger.info(f"Loaded {n_tp_raw:,} raw TP observations.")
+        active_logger.info(f"Loaded {n_op_raw:,} raw OP observations.")
 
-    # Identify rows to move
-    mask_move = df_tp_obs["ResultSampleFraction"].isin(FILTERED_FRACTIONS)
-    df_tp_move = df_tp_obs[mask_move].copy()
-    df_tp_keep = df_tp_obs[~mask_move].copy()
-
-    n_moved = len(df_tp_move)
-    logger.info(f"Found {n_moved:,} ({n_moved / n_tp_raw:.2%}) TP observations with filtered fractions {FILTERED_FRACTIONS}.")
-
-    if n_moved > 0:
-        # Update CharacteristicName on moved rows to Orthophosphate
-        df_tp_move["CharacteristicName"] = "Orthophosphate"
-
-        # Combine with existing OP observations
-        df_op_updated = pd.concat([df_op_obs, df_tp_move], ignore_index=True)
-    else:
-        df_op_updated = df_op_obs.copy()
-
-    # Save updated observations to output_dir
-    out_tp_obs = output_dir / f"observations_{STEM_TP}.csv"
-    out_op_obs = output_dir / f"observations_{STEM_OP}.csv"
-
-    logger.info(f"Saving {len(df_tp_keep):,} TP observations to: {out_tp_obs.name}")
-    df_tp_keep.to_csv(out_tp_obs, index=False)
-
-    logger.info(f"Saving {len(df_op_updated):,} OP observations (original {n_op_raw:,} + {n_moved:,} moved) to: {out_op_obs.name}")
-    df_op_updated.to_csv(out_op_obs, index=False)
-
-    # 2. Process Locations
-    n_new_locations = 0
-    if path_tp_loc.exists() and path_op_loc.exists():
-        logger.info("Processing location files...")
-        df_tp_loc = pd.read_csv(path_tp_loc, low_memory=False)
-        df_op_loc = pd.read_csv(path_op_loc, low_memory=False)
-
-        # Save TP locations to output_dir
-        out_tp_loc = output_dir / f"locations_{STEM_TP}.csv"
-        df_tp_loc.to_csv(out_tp_loc, index=False)
-
-        # Find location IDs in moved observations that are missing in OP
-        moved_loc_ids = set(df_tp_move["LocationId"].dropna().unique())
-        existing_op_loc_ids = set(df_op_loc["Id"].dropna().unique())
-        missing_loc_ids = moved_loc_ids - existing_op_loc_ids
-
-        if missing_loc_ids:
-            locs_to_add = df_tp_loc[df_tp_loc["Id"].isin(missing_loc_ids)].drop_duplicates(subset=["Id"]).copy()
-            n_new_locations = len(locs_to_add)
-            df_op_loc_updated = pd.concat([df_op_loc, locs_to_add], ignore_index=True)
-            logger.info(f"Appended {n_new_locations:,} missing location records from TP into OP locations.")
+        if n_tp_raw > 0 and "ResultSampleFraction" in df_tp_obs.columns:
+            mask_move = df_tp_obs["ResultSampleFraction"].isin(FILTERED_FRACTIONS)
         else:
-            df_op_loc_updated = df_op_loc.copy()
-            logger.info("No missing location records to append to OP locations.")
+            mask_move = pd.Series(False, index=df_tp_obs.index)
 
-        out_op_loc = output_dir / f"locations_{STEM_OP}.csv"
-        df_op_loc_updated.to_csv(out_op_loc, index=False)
-        logger.info(f"Saved {len(df_op_loc_updated):,} OP locations to: {out_op_loc.name}")
-    elif path_tp_loc.exists():
-        shutil.copy2(path_tp_loc, output_dir / path_tp_loc.name)
+        df_tp_move = df_tp_obs.loc[mask_move].copy()
+        df_tp_keep = df_tp_obs.loc[~mask_move].copy()
 
-    # 3. Process Metadata
-    n_new_dois = 0
-    if path_tp_meta.exists() and path_op_meta.exists():
-        logger.info("Processing metadata files...")
-        df_tp_meta = pd.read_csv(path_tp_meta, low_memory=False)
-        df_op_meta = pd.read_csv(path_op_meta, low_memory=False)
+        n_moved = len(df_tp_move)
+        pct_moved = (n_moved / n_tp_raw) if n_tp_raw > 0 else 0.0
+        active_logger.info(
+            f"Found {n_moved:,} ({pct_moved:.2%}) TP observations with filtered "
+            f"fractions {FILTERED_FRACTIONS}."
+        )
 
-        # Save TP metadata to output_dir
-        out_tp_meta = output_dir / f"metadata_{STEM_TP}.csv"
-        df_tp_meta.to_csv(out_tp_meta, index=False)
-
-        # Find DOIs in moved observations that are missing in OP
-        moved_dois = set(df_tp_move["DOI"].dropna().unique())
-        existing_op_dois = set(df_op_meta["DOI"].dropna().unique())
-        missing_dois = moved_dois - existing_op_dois
-
-        if missing_dois:
-            meta_to_add = df_tp_meta[df_tp_meta["DOI"].isin(missing_dois)].drop_duplicates(subset=["DOI"]).copy()
-            n_new_dois = len(meta_to_add)
-            df_op_meta_updated = pd.concat([df_op_meta, meta_to_add], ignore_index=True)
-            logger.info(f"Appended {n_new_dois:,} missing metadata DOIs from TP into OP metadata.")
+        if n_moved > 0:
+            df_tp_move["CharacteristicName"] = VAR_OP
+            df_op_updated = pd.concat([df_op_obs, df_tp_move], ignore_index=True)
         else:
-            df_op_meta_updated = df_op_meta.copy()
-            logger.info("No missing metadata DOIs to append to OP metadata.")
+            df_op_updated = df_op_obs.copy()
 
-        out_op_meta = output_dir / f"metadata_{STEM_OP}.csv"
-        df_op_meta_updated.to_csv(out_op_meta, index=False)
-        logger.info(f"Saved {len(df_op_meta_updated):,} OP metadata records to: {out_op_meta.name}")
-    elif path_tp_meta.exists():
-        shutil.copy2(path_tp_meta, output_dir / path_tp_meta.name)
+        out_tp_obs = output_dir / f"observations_{STEM_TP}.csv"
+        out_op_obs = output_dir / f"observations_{STEM_OP}.csv"
 
-    # 4. Optional: Copy remaining constituent files in raw/ if requested
-    if copy_all:
-        logger.info("Copying remaining raw files to preprocessed directory...")
-        for src_file in raw_dir.glob("*.csv"):
-            dst_file = output_dir / src_file.name
-            if not dst_file.exists():
-                shutil.copy2(src_file, dst_file)
-                if verbose:
-                    logger.info(f"Copied {src_file.name} to {output_dir.name}")
+        active_logger.info(f"Saving {len(df_tp_keep):,} TP observations to: {out_tp_obs.name}")
+        df_tp_keep.to_csv(out_tp_obs, index=False)
 
-    summary = {
-        "raw_tp_observations": n_tp_raw,
-        "preprocessed_tp_observations": len(df_tp_keep),
-        "moved_observations": n_moved,
-        "raw_op_observations": n_op_raw,
-        "preprocessed_op_observations": len(df_op_updated),
-        "new_op_locations_added": n_new_locations,
-        "new_op_dois_added": n_new_dois,
-        "output_dir": str(output_dir),
-    }
+        active_logger.info(
+            f"Saving {len(df_op_updated):,} OP observations "
+            f"(original {n_op_raw:,} + {n_moved:,} moved) to: {out_op_obs.name}"
+        )
+        df_op_updated.to_csv(out_op_obs, index=False)
 
-    logger.info("-" * 70)
-    logger.info("Preprocessing complete! Summary:")
-    logger.info(f"  - TP observations: {n_tp_raw:,} -> {len(df_tp_keep):,} (-{n_moved:,})")
-    logger.info(f"  - OP observations: {n_op_raw:,} -> {len(df_op_updated):,} (+{n_moved:,})")
-    logger.info(f"  - New OP locations added: {n_new_locations:,}")
-    logger.info(f"  - New OP DOIs added:      {n_new_dois:,}")
-    logger.info(f"  - Output directory:       {output_dir}")
-    logger.info("-" * 70)
+        # 2. Process Locations
+        moved_loc_ids = (
+            {
+                str(v).strip()
+                for v in df_tp_move["LocationId"].dropna().unique()
+                if str(v).strip()
+            }
+            if "LocationId" in df_tp_move.columns
+            else set()
+        )
+        n_new_locations = _merge_auxiliary_table(
+            path_tp=path_tp_loc,
+            path_op=path_op_loc,
+            output_dir=output_dir,
+            moved_keys=moved_loc_ids,
+            key_col="Id",
+            label="location",
+            logger=active_logger,
+        )
+
+        # 3. Process Metadata
+        moved_dois = (
+            {
+                str(v).strip()
+                for v in df_tp_move["DOI"].dropna().unique()
+                if str(v).strip()
+            }
+            if "DOI" in df_tp_move.columns
+            else set()
+        )
+        n_new_dois = _merge_auxiliary_table(
+            path_tp=path_tp_meta,
+            path_op=path_op_meta,
+            output_dir=output_dir,
+            moved_keys=moved_dois,
+            key_col="DOI",
+            label="metadata",
+            logger=active_logger,
+        )
+
+        # 4. Optional: Copy remaining constituent CSV files if requested
+        if copy_all:
+            active_logger.info("Copying remaining raw CSV files to preprocessed directory...")
+            for src_file in sorted(raw_dir.glob("*.csv")):
+                dst_file = output_dir / src_file.name
+                if not dst_file.exists():
+                    shutil.copy2(src_file, dst_file)
+                    if verbose:
+                        active_logger.info(f"Copied {src_file.name} to {output_dir.name}")
+
+        summary = {
+            "raw_tp_observations": n_tp_raw,
+            "preprocessed_tp_observations": len(df_tp_keep),
+            "moved_observations": n_moved,
+            "raw_op_observations": n_op_raw,
+            "preprocessed_op_observations": len(df_op_updated),
+            "new_op_locations_added": n_new_locations,
+            "new_op_dois_added": n_new_dois,
+            "output_dir": str(output_dir),
+        }
+
+        active_logger.info("-" * 70)
+        active_logger.info("Preprocessing complete! Summary:")
+        active_logger.info(
+            f"  - TP observations: {n_tp_raw:,} -> {len(df_tp_keep):,} (-{n_moved:,})"
+        )
+        active_logger.info(
+            f"  - OP observations: {n_op_raw:,} -> {len(df_op_updated):,} (+{n_moved:,})"
+        )
+        active_logger.info(f"  - New OP locations added: {n_new_locations:,}")
+        active_logger.info(f"  - New OP DOIs added:      {n_new_dois:,}")
+        active_logger.info(f"  - Output directory:       {output_dir}")
+        active_logger.info("-" * 70)
 
     return summary
 
 
-def main():
+def resolve_input_raw_dir(input_path: Path) -> tuple[Path, Path]:
+    """Accept either a raw/raw_compiled directory or a run directory."""
+    resolved = input_path.resolve()
+    if (resolved / f"observations_{STEM_TP}.csv").is_file():
+        return resolved, resolved.parent / "preprocessed"
+
+    layout = RunLayout(resolved)
+    best_raw = layout.best_raw_dir()
+    if best_raw is not None:
+        return best_raw, layout.preprocessed
+    return resolved, resolved.parent / "preprocessed"
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Reassign filtered Total Phosphorus observations to Orthophosphate (non-destructively)."
+        description=(
+            "Reassign filtered Total Phosphorus observations to Orthophosphate "
+            "(non-destructively)."
+        )
     )
     parser.add_argument(
         "raw_dir",
         type=Path,
-        help="Path to the raw data directory (e.g. data/2026-08-31/raw/).",
+        help="Path to raw/raw_compiled dir or run dir (e.g. data/consolidated/2026-12-14/).",
     )
     parser.add_argument(
         "-o",
         "--output-dir",
         type=Path,
         default=None,
-        help="Path to output preprocessed directory. Defaults to sibling 'preprocessed/' folder.",
+        help="Output preprocessed directory (default: sibling 'preprocessed/' folder).",
     )
     parser.add_argument(
         "--copy-all",
@@ -241,12 +321,12 @@ def main():
     )
     args = parser.parse_args()
 
-    raw_dir: Path = args.raw_dir
-    if not raw_dir.is_dir():
-        print(f"Error: Directory '{raw_dir}' does not exist.")
+    if not args.raw_dir.is_dir():
+        print(f"Error: Directory '{args.raw_dir}' does not exist.", file=sys.stderr)
         sys.exit(1)
 
-    output_dir: Path = args.output_dir if args.output_dir else raw_dir.parent / "preprocessed"
+    raw_dir, default_output_dir = resolve_input_raw_dir(args.raw_dir)
+    output_dir = args.output_dir if args.output_dir is not None else default_output_dir
 
     try:
         reassign_tp_to_op(
@@ -255,8 +335,8 @@ def main():
             copy_all=args.copy_all,
             verbose=args.verbose,
         )
-    except Exception as e:
-        print(f"Error during preprocessing: {e}", file=sys.stderr)
+    except Exception as err:
+        print(f"Error during preprocessing: {err}", file=sys.stderr)
         sys.exit(1)
 
 
